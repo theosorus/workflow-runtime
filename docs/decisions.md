@@ -60,6 +60,40 @@ Raison : l'app est un client parmi d'autres. Un runtime enfermé dans l'app sera
 
 2026-12-15. Le runtime est écrit en TypeScript. Plateforme d'exécution et forme de distribution : `open-questions.md`, Q1.
 
+## D14. On repart de zéro
+
+2026-12-15. Le runtime est écrit de zéro, sans partir de `@fish59fish/dynamic-workflows`. Ses bonnes idées sont notées dans `idees-a-reprendre.md`.
+
+Raison : cœur centré sur Pi, liste de harnais fermée, adaptateurs CLI lancés une fois, budgets souples, écarts avec le format Claude Code, dépôt introuvable. Analyse : `prior-art/fish-dynamic-workflows.md`.
+
+## D15. Identité des appels et invalidation du journal
+
+2026-12-15. Un appel est identifié par sa place dans la structure du script (portée), le hash de son contenu et son numéro d'occurrence dans la portée, jamais par son rang de lancement. Le journal enregistre aussi l'ordre de démarrage d'origine et le chemin lisible de chaque appel. À la reprise, le cache est rendu dans l'ordre de démarrage d'origine. Un agent capable d'écrire qui doit tourner (modifié, nouveau, inachevé, retiré) invalide tout ce qui avait démarré après lui dans le run d'origine ; un agent garanti en lecture seule par la couche de permissions n'invalide que les appels dont le contenu change.
+
+Raison : un rang de lancement dépend des temps de réponse (mesuré sur fish : une reprise à l'identique relance presque tout après la première étape d'un pipeline). Claude Code est passé lui-même à une identité par lignée (mesuré sur la version 2.1.347). La règle "tout ce qui suit est relancé" vient des effets de bord des agents ; elle n'est sûre que lue dans la chronologie d'origine (simulation : la lignée avec l'ordre de la reprise réutilise des résultats exposés quand un écrivain change). Détail, mesures et limites : `research/q3-journal/README.md`.
+
+## D16. Plateforme et distribution
+
+2026-12-15. Node 22 ou plus, TypeScript strict en modules ES. Le runtime est un paquet npm (`workflow-runtime`, nom provisoire, non publié) avec un CLI `dw`. Le serveur local viendra après le noyau. Outillage de départ : `tsc` et `vitest`.
+
+Raison : les scripts sont du JavaScript exécuté en sandbox, et Claude Code comme OpenCode ont un SDK TypeScript.
+
+## D17. Sandbox des scripts : node:vm
+
+2026-12-15. Les scripts tournent dans `node:vm`, qui assure le déterminisme (D11) mais n'est pas une frontière de sécurité. Les scripts sont considérés comme du code de confiance. `isolated-vm` ou un sandbox système seront étudiés si des scripts non fiables doivent tourner.
+
+## D18. Harnais prioritaires : Claude Code et OpenCode
+
+2026-12-15. Les deux premiers adaptateurs sont Claude Code (format de référence) et OpenCode ; Codex vient ensuite. Les adaptateurs passent par les SDK plutôt que par un CLI lancé une fois, pour avoir les événements et l'usage en streaming (budget strict, flux d'activité).
+
+Raison : OpenCode donne accès à des tokens peu chers, idéal pour faire tourner de vrais workflows pendant le développement.
+
+## D19. Extensions du format sous `dw` (provisoire)
+
+2026-12-15. Les options propres au runtime vivent sous une seule clé de `agent()` : `agent(prompt, { ..., dw: { executor, permissions } })`. Les options de Claude Code gardent leur sens. Provisoire : à revoir avec la future spec (R3).
+
+Raison : une seule clé limite le risque de collision avec une future option de Claude Code (Q7).
+
 ## Reporté
 
 - R1. Decision model (savoir si un workflow est pertinent pour une tâche) : second temps.

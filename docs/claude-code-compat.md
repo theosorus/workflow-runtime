@@ -70,8 +70,10 @@ Options : `label`, `phase`, `schema`, `model`, `effort`, `isolation`, `agentType
 ## Reprise
 
 - Journal append-only : une ligne `started`, puis une ligne `result` par agent lancé.
-- Clé de cache chaînée : sha256 du hash précédent, du prompt, et des options `schema`, `model`, `effort`, `isolation`, `agentType`. `label` et `phase` n'entrent pas dans la clé.
-- Le plus long préfixe inchangé est rejoué depuis le cache. Le premier appel modifié, nouveau, échoué ou jamais terminé, et tous ceux qui suivent, tournent en vrai.
+- Clé de cache chaînée : `"v2:" + sha256(clé précédente, prompt, options)`, avec les options `schema`, `model`, `effort`, `isolation`, `agentType`. `label` et `phase` n'entrent pas dans la clé.
+- La "clé précédente" est celle de l'appel précédent **dans la même lignée** (par exemple l'étape 1 du même item dans un pipeline), pas celle de l'appel lancé juste avant. Mesuré sur Claude Code 2.1.347 le 2026-12-15 (`research/q3-journal/`). `internals.md` (2.1.187) décrivait un chaînage dans l'ordre global de lancement : le comportement a changé entre ces versions.
+- Conséquence mesurée : la reprise à l'identique d'un pipeline à plusieurs étapes vient entièrement du cache, quel que soit l'ordre dans lequel les agents ont fini.
+- Invalidation, d'après la description du tool : le premier appel qui a échoué ou ne correspond plus ("edited, added, removed, or in a different call order"), et tous ceux qui suivent, tournent en vrai. Non mesuré. Un appel refusé pour limite d'usage est relancé sans interrompre la réutilisation des suivants.
 - Un agent en cours au moment de l'arrêt n'est pas sauvegardé.
 - Claude Code limite la reprise à la session en cours.
 

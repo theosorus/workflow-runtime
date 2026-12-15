@@ -6,17 +6,15 @@ Rien ici n'est décidé. Les "propositions" viennent des discussions de cadrage 
 
 ### Q1. Plateforme et distribution du runtime
 
-Le langage est décidé (D13 : TypeScript). Reste ouvert : la plateforme d'exécution (Node paraît naturel : les scripts sont du JS exécuté en sandbox, et les trois harnais ont un SDK TypeScript, voir `harnesses.md`) et la forme de distribution. Proposition : un paquet npm avec un CLI (par exemple `dw run audit.js --args ...`) et un petit serveur local qui expose les runs sous forme de flux d'événements.
+Tranchée : D16.
 
 ### Q2. Partir de l'existant ou non
 
-`@fish59fish/dynamic-workflows` (v0.1.0, créé le 2026-07-28, dépôt github.com/fish0710/dynamic-workflows) se décrit comme "Portable Claude-Code-style dynamic workflows for Pi, Codex, and Claude Code with a resumable CLI runtime, model routing, durable agent I/O, usage accounting, worktree isolation, and live UI". C'est très proche de l'idée.
-
-Options : s'en servir comme base, le forker, ou s'en inspirer. Lire son code avant de décider. Ce qui différencierait ce projet : le contrat avec les harnais et la spec comme objets de premier plan, l'édition graphe et script, le banc de comparaison.
+Tranchée : D14.
 
 ### Q3. Format du journal et clé de cache
 
-Coûteux à changer plus tard, donc à figer tôt. Proposition : même principe que Claude Code (hash chaîné sur le prompt et les options qui changent le résultat, voir `claude-code-compat.md`), en ajoutant le harnais et le modèle effectif dans la clé.
+Principe tranché : D15. Reste ouvert : le format exact du fichier de journal, la mesure de la règle d'invalidation du Claude Code actuel, et son comportement avec de la concurrence écrite à la main (voir `research/q3-journal/README.md`, "Limites").
 
 ### Q4. Contrat avec les harnais (Executor)
 
@@ -34,13 +32,13 @@ Consommé par l'app, par le budget, et plus tard par la comparaison et les juges
 
 ### Q6. Sandbox des scripts
 
-`node:vm` suffit pour le déterminisme, mais ce n'est pas une frontière de sécurité. Des scripts écrits par un LLM pourraient justifier `isolated-vm`. À vérifier : compatibilité avec l'API attendue et coût.
+Tranchée : D17.
 
 ## Format et compatibilité
 
 ### Q7. Extensions du format
 
-Proposition : `opts.executor` (harnais par agent), budgets, permissions, et `meta.spec` pour versionner le format. Comment les nommer pour éviter une collision avec une future option de Claude Code ?
+Tranchée provisoirement : D19 (clé `dw`). `meta.spec` pour versionner le format reste à décider.
 
 ### Q8. Version de référence de Claude Code et suite de conformité
 
@@ -87,7 +85,7 @@ Proposition : dans le runtime, pour que tous les clients en profitent.
 
 ### Q15. Relancer depuis un nœud
 
-La sémantique de reprise le donne presque gratuitement : on modifie un agent, on relance, tout ce qui le précède vient du cache. À confirmer quand le journal sera défini.
+D15 le rend possible : chaque appel du journal porte le chemin de son nœud. On modifie un agent, on relance ; ce qui n'en dépend pas vient du cache. Reste à définir ce que l'app montre avant la relance (quels nœuds seront relancés).
 
 ## Harnais et configuration
 

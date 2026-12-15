@@ -1,0 +1,9 @@
+{"type": "launched"}
+{"type": "started", "key": "v2:fe11eb408c0b06c319e6fd33d8cf2573acbe97d3eee58df8ba2b95c7cf7c5c1e", "label": "S1 slow", "phase": "Probe"}
+{"type": "started", "key": "v2:ced624839c6b32134a4cc9cbdc0183e14cc319a8075700305f906a3d70877174", "label": "S1 fast", "phase": "Probe"}
+{"type": "result", "key": "v2:ced624839c6b32134a4cc9cbdc0183e14cc319a8075700305f906a3d70877174", "result": "S1-fast"}
+{"type": "started", "key": "v2:5798ed488590518b2ad9e47d86f44f359494f727f70e92ea4a073a47b24f7e78", "label": "S2 fast", "phase": "Probe"}
+{"type": "result", "key": "v2:5798ed488590518b2ad9e47d86f44f359494f727f70e92ea4a073a47b24f7e78", "result": "S2-fast"}
+{"type": "result", "key": "v2:fe11eb408c0b06c319e6fd33d8cf2573acbe97d3eee58df8ba2b95c7cf7c5c1e", "result": "1,2,3,4,5,6,7,8,9,10..."}
+{"type": "started", "key": "v2:31751e733658719c3e73da72f024b1697632ce95f475b7b9c185f43a221dd665", "label": "S2 slow", "phase": "Probe"}
+{"type": "result", "key": "v2:31751e733658719c3e73da72f024b1697632ce95f475b7b9c185f43a221dd665", "result": "S2-slow"}

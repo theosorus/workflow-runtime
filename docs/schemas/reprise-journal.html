@@ -1,0 +1,285 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Reprise d'un workflow</title>
+<meta name="claude:search" content="Schéma interactif qui explique comment un runtime de dynamic workflows reprend un run depuis son journal. On clique un agent d'un pipeline pour le modifier et on voit lesquels sont relancés et pourquoi, puis on compare l'identification des appels par rang de lancement et par place dans la structure. Fond vert profond, cartes blanches, corail pour ce qui est relancé.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter+Tight:wght@600;700&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light dark;--deep:#00463c;--lime:#e6f5c8;--coral:#ff6f59;--coral2:#ffd5cd;--card:#ffffff;--cardInk:#0d2a24;--bg:light-dark(#ffffff,#0e1614);--ink:light-dark(#13201d,#e6eeea);--muted:light-dark(#53625e,#9fb0aa);--line:light-dark(#d8e0dd,#2a3833);--panel:light-dark(#f4f7f5,#15201d)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html,body{margin:0}
+body{background:var(--bg);color:var(--ink);font:16px/1.55 Inter,system-ui,sans-serif;overflow-x:clip}
+.band{padding-block:clamp(28px,4vw,56px);padding-left:max(5vw,16px);padding-right:max(5vw,16px)}
+.wrap{max-width:1240px;margin:0 auto}
+.top{background:var(--deep);color:#f2f8f4}
+h1,h2{font-family:"Inter Tight",Inter,sans-serif;line-height:1.05;margin:0 0 10px}
+h1{font-size:clamp(32px,5vw,48px)}
+h2{font-size:clamp(26px,3.6vw,36px)}
+.lead{margin:0 0 22px;max-width:62ch;color:#cfe3da}
+.sub{margin:0 0 22px;max-width:62ch;color:var(--muted)}
+figure{margin:0}
+figcaption{margin-top:14px;font-size:15px}
+.top figcaption{color:#cfe3da}
+.bar{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin-bottom:18px}
+.seg{display:inline-flex;border:1px solid #7fa79b;border-radius:10px;overflow:hidden}
+.seg button{font:500 15px Inter,sans-serif;min-height:44px;padding:0 14px;border:0;background:transparent;color:inherit;cursor:pointer}
+.seg button[aria-pressed=true]{background:var(--lime);color:var(--cardInk)}
+.btn{font:500 15px Inter,sans-serif;min-height:44px;padding:0 16px;border-radius:10px;border:1px solid var(--line);background:var(--panel);color:var(--ink);cursor:pointer}
+button:focus-visible{outline:3px solid var(--coral);outline-offset:2px}
+.lab{font-size:14px;opacity:.85}
+.count{margin-left:auto;font:600 18px "Inter Tight",Inter,sans-serif}
+.grid{display:grid;grid-template-columns:44px repeat(3,minmax(0,1fr));gap:10px 28px;align-items:stretch}
+.hd{font-size:14px;color:#cfe3da;align-self:end}
+.it{font:700 20px "Inter Tight",sans-serif;color:#cfe3da;align-self:center;text-align:center}
+.node{position:relative;text-align:left;border:2px solid transparent;border-radius:12px;background:var(--card);color:var(--cardInk);padding:10px 12px;min-height:76px;cursor:pointer;font:inherit}
+.node:not(.s2)::after{content:"";position:absolute;right:-24px;top:50%;width:18px;border-top:2px solid #7fa79b}
+.node .n{font:600 16px Inter,sans-serif;display:flex;justify-content:space-between;gap:8px}
+.node .seq{font:600 13px Inter,sans-serif;color:#5d746d}
+.node .k{font-size:13px;color:#5d746d}
+.node .why{display:block;font-size:13px;margin-top:4px;font-weight:600}
+.node.cache{background:var(--lime)}
+.node.mod{background:var(--coral);color:#fff}
+.node.mod .seq,.node.mod .k{color:#fff}
+.node.dep{background:var(--coral2);border-color:var(--coral)}
+.node.after{background:var(--coral2);border:2px dashed var(--coral)}
+.tl{display:flex;flex-wrap:wrap;gap:6px;margin-top:22px;align-items:stretch}
+.tl .c{flex:1 1 70px;border-radius:8px;padding:6px 8px;background:var(--card);color:var(--cardInk);font-size:13px;min-height:52px}
+.tl .c b{display:block;font-size:13px}
+.tl .c.cache{background:var(--lime)}.tl .c.mod{background:var(--coral);color:#fff}.tl .c.dep{background:var(--coral2)}.tl .c.after{background:var(--coral2);outline:2px dashed var(--coral);outline-offset:-2px}
+.tl .wall{flex:0 0 auto;display:flex;align-items:center;gap:6px;color:var(--coral);font:600 13px Inter,sans-serif}
+.tl .wall::before{content:"";width:4px;align-self:stretch;background:var(--coral);border-radius:2px}
+.tlh{margin-top:20px;font-size:14px;color:#cfe3da}
+.legend{display:flex;flex-wrap:wrap;gap:8px 18px;margin-top:16px;font-size:14px}
+.legend span{display:inline-flex;align-items:center;gap:8px}
+.legend i{width:18px;height:18px;border-radius:5px;display:inline-block}
+.sw-cache{background:var(--lime)}.sw-mod{background:var(--coral)}.sw-dep{background:var(--coral2);border:2px solid var(--coral)}.sw-after{background:var(--coral2);border:2px dashed var(--coral)}
+.gantt{display:grid;grid-template-columns:44px minmax(0,1fr);gap:8px;margin-bottom:24px}
+.gantt .lane{position:relative;height:38px;background:var(--panel);border-radius:8px}
+.gantt .seg2{position:absolute;top:4px;bottom:4px;border-radius:6px;font-size:12px;display:flex;align-items:center;justify-content:center;white-space:nowrap;overflow:hidden;color:var(--cardInk)}
+.s0{background:#cfe3da}.s1{background:#9cc9b8}.s2{background:#e6f5c8}
+.gantt .it{color:var(--muted)}
+.match{display:grid;grid-template-columns:minmax(0,1fr) minmax(48px,120px) minmax(0,1fr);gap:0 6px}
+.col h3{font:600 15px Inter,sans-serif;margin:0 0 8px;color:var(--muted);height:24px}
+.row{height:44px;display:flex;align-items:center;gap:8px;padding:0 10px;margin-bottom:6px;border-radius:8px;background:var(--panel);font-size:15px}
+.row .seq{font-weight:600;color:var(--muted);width:28px}
+.row.ok{background:var(--lime);color:var(--cardInk)}
+.row.miss{background:var(--coral2);color:var(--cardInk)}
+.row .st{margin-left:auto;font-size:13px;font-weight:600}
+.lines{margin-top:32px}
+.lines svg{display:block;width:100%}
+.foot{font-size:14px;color:var(--muted);margin-top:22px}
+@media(max-width:640px){.grid{grid-template-columns:28px repeat(3,minmax(0,1fr));gap:8px 14px}.node{padding:8px}.node:not(.s2)::after{right:-12px;width:8px}.node .k{display:none}.row{font-size:14px;padding:0 6px}.row .st{display:none}.count{margin-left:0}}
+@media(prefers-reduced-motion:no-preference){.node,.row,.tl .c{transition:background .15s}}
+</style>
+</head>
+<body>
+
+<section class="band top">
+<div class="wrap">
+<h1>Reprise d'un workflow</h1>
+<p class="lead">Le journal garde le résultat de chaque agent. À la reprise, on réutilise ce qui est encore valable et on relance le reste.</p>
+<figure>
+<div class="bar">
+<span class="lab">Permissions</span>
+<div class="seg" role="group" aria-label="Permissions">
+<button type="button" id="pk" aria-pressed="true">connues</button>
+<button type="button" id="pu" aria-pressed="false">inconnues</button>
+</div>
+<button type="button" class="btn" id="reset" style="background:transparent;color:#f2f8f4;border-color:#7fa79b">Tout en cache</button>
+<span class="count" id="cnt1"></span>
+</div>
+<div class="grid" id="g" aria-label="Pipeline de 3 fichiers en 3 étapes"></div>
+<div class="tlh">Ordre de démarrage dans le run d'origine</div>
+<div class="tl" id="tl"></div>
+<div class="legend">
+<span><i class="sw-cache"></i>réutilisé depuis le cache</span>
+<span><i class="sw-mod"></i>modifié</span>
+<span><i class="sw-dep"></i>relancé : reçoit un nouveau résultat</span>
+<span><i class="sw-after"></i>relancé : a démarré après un écrivain relancé</span>
+</div>
+<figcaption>Clique un agent pour le modifier. Audit et vérif lisent seulement ; fix écrit dans les fichiers.</figcaption>
+</figure>
+</div>
+</section>
+
+<section class="band">
+<div class="wrap">
+<h2>Pourquoi pas le rang de lancement</h2>
+<p class="sub">Le même pipeline, reprise sans rien modifier. Chaque appel de la reprise cherche son résultat dans le journal.</p>
+<figure>
+<div class="bar">
+<span class="lab">Identité d'un appel</span>
+<div class="seg" role="group" aria-label="Identité d'un appel" style="border-color:var(--line)">
+<button type="button" id="mr" aria-pressed="true">rang de lancement</button>
+<button type="button" id="mp" aria-pressed="false">place dans la structure</button>
+</div>
+<button type="button" class="btn" id="shuf">Autres temps de réponse</button>
+<span class="count" id="cnt2"></span>
+</div>
+<div class="gantt" id="gantt" aria-label="Chronologie du run d'origine"></div>
+<div class="match lines">
+<div class="col"><h3>Journal du run d'origine</h3><div id="jl"></div></div>
+<div class="col"><h3></h3><svg id="sv" preserveAspectRatio="none" aria-hidden="true"></svg></div>
+<div class="col"><h3>Reprise : appels demandés</h3><div id="rl"></div></div>
+</div>
+<figcaption>À la reprise, les résultats en cache reviennent tout de suite, donc les fix partent dans l'ordre a, b, c. Par rang, l'appel n° 4 tombe sur le fix qui avait démarré 4e à l'origine.</figcaption>
+</figure>
+<p class="foot">Mesures et simulation : workflow-runtime, research/q3-journal. Décision : D15.</p>
+</div>
+</section>
+
+<script>
+{
+const ITEMS = ['a', 'b', 'c'];
+const STAGES = ['audit', 'fix', 'vérif'];
+const WRITES = [false, true, false];
+
+// ---- Part 1: what is rerun when an agent is edited ----
+const ORDER = ['audit a', 'audit b', 'audit c', 'fix b', 'fix c', 'vérif b', 'fix a', 'vérif c', 'vérif a'];
+const N = [];
+ITEMS.forEach((it, i) => STAGES.forEach((st, s) => {
+  const name = `${st} ${it}`;
+  N.push({ name, i, s, seq: ORDER.indexOf(name) + 1, w: WRITES[s] });
+}));
+const byName = new Map(N.map((n) => [n.name, n]));
+const dep = (n) => (n.s === 0 ? null : N.find((m) => m.i === n.i && m.s === n.s - 1));
+let edited = null;
+let known = true;
+
+function compute() {
+  const R = new Map();
+  if (!edited) return { R, wall: null };
+  R.set(edited, 'mod');
+  let wall = Infinity;
+  for (let changed = true; changed;) {
+    changed = false;
+    wall = Math.min(Infinity, ...N.filter((n) => R.has(n.name) && (known ? n.w : true)).map((n) => n.seq));
+    for (const n of N) {
+      if (R.has(n.name)) continue;
+      const d = dep(n);
+      if (d && R.has(d.name)) { R.set(n.name, 'dep'); changed = true; }
+      else if (n.seq > wall) { R.set(n.name, 'after'); changed = true; }
+    }
+  }
+  return { R, wall: wall === Infinity ? null : wall };
+}
+
+const WHY = { mod: 'modifié', dep: 'nouveau résultat en entrée', after: "démarré après l'écrivain", cache: 'cache' };
+const g = document.getElementById('g');
+const tl = document.getElementById('tl');
+const cnt1 = document.getElementById('cnt1');
+
+function draw1() {
+  const { R, wall } = compute();
+  const cls = (n) => (edited ? R.get(n.name) || 'cache' : '');
+  let h = '<span></span>' + STAGES.map((s, k) => `<span class="hd">${s}${WRITES[k] ? ' (écrit)' : ' (lit)'}</span>`).join('');
+  ITEMS.forEach((it, i) => {
+    h += `<span class="it">${it}</span>`;
+    h += N.filter((n) => n.i === i).map((n) => {
+      const c = cls(n);
+      const kind = known ? (n.w ? 'écrit' : 'lecture seule') : 'écrit ? inconnu';
+      return `<button type="button" class="node s${n.s} ${c}" data-n="${n.name}" aria-pressed="${edited === n.name}"><span class="n">${n.name}<span class="seq">#${n.seq}</span></span><span class="k">${kind}</span>${c ? `<span class="why">${WHY[c]}</span>` : ''}</button>`;
+    }).join('');
+  });
+  g.innerHTML = h;
+  const sorted = [...N].sort((x, y) => x.seq - y.seq);
+  tl.innerHTML = sorted.map((n) => {
+    const c = cls(n);
+    const cell = `<div class="c ${c}"><b>#${n.seq}</b>${n.name}</div>`;
+    return wall === n.seq ? cell + '<div class="wall">barrière</div>' : cell;
+  }).join('');
+  const k = edited ? R.size : 0;
+  cnt1.textContent = edited ? `${k} relancé${k > 1 ? 's' : ''} sur 9` : '9 sur 9 en cache';
+}
+
+g.addEventListener('click', (e) => {
+  const b = e.target.closest('.node');
+  if (!b) return;
+  edited = edited === b.dataset.n ? null : b.dataset.n;
+  draw1();
+});
+const pk = document.getElementById('pk');
+const pu = document.getElementById('pu');
+function setKnown(v) { known = v; pk.setAttribute('aria-pressed', v); pu.setAttribute('aria-pressed', !v); draw1(); }
+pk.addEventListener('click', () => setKnown(true));
+pu.addEventListener('click', () => setKnown(false));
+document.getElementById('reset').addEventListener('click', () => { edited = null; draw1(); });
+
+// ---- Part 2: identity by launch rank vs by place ----
+let byPlace = false;
+let dur = [[5, 3, 2], [1, 3, 2], [2, 4, 3]];
+const ROW = 50;
+
+function journalOrder() {
+  const starts = [];
+  ITEMS.forEach((it, i) => {
+    let t = 0;
+    STAGES.forEach((st, s) => {
+      starts.push({ name: `${st} ${it}`, i, s, t, d: dur[i][s], tie: s * 10 + i });
+      t += dur[i][s];
+    });
+  });
+  return starts.sort((x, y) => x.t - y.t || x.tie - y.tie);
+}
+const REPLAY = STAGES.flatMap((st) => ITEMS.map((it) => `${st} ${it}`));
+
+function draw2() {
+  const J = journalOrder();
+  const total = Math.max(...ITEMS.map((_, i) => dur[i].reduce((a, b) => a + b, 0)));
+  document.getElementById('gantt').innerHTML = ITEMS.map((it, i) => {
+    const segs = J.filter((x) => x.i === i).map((x) => {
+      const seq = J.indexOf(x) + 1;
+      return `<div class="seg2 s${x.s}" style="left:${(x.t / total) * 100}%;width:calc(${(x.d / total) * 100}% - 3px)">#${seq} ${x.name.split(' ')[0]}</div>`;
+    }).join('');
+    return `<span class="it">${it}</span><div class="lane">${segs}</div>`;
+  }).join('');
+
+  let diverged = false;
+  let wasted = 0;
+  const res = REPLAY.map((name, k) => {
+    if (byPlace) return { name, ok: true, to: J.findIndex((x) => x.name === name), st: 'retrouvé' };
+    const same = J[k].name === name;
+    let st = 'retrouvé';
+    if (!same) { diverged = true; st = 'pas le même appel'; }
+    else if (diverged) st = "après l'écart";
+    const ok = same && !diverged;
+    if (!ok) wasted++;
+    return { name, ok, to: k, st };
+  });
+  const missRows = new Set(res.filter((r) => !r.ok).map((r) => r.to));
+  document.getElementById('jl').innerHTML = J.map((x, k) => `<div class="row ${byPlace ? 'ok' : missRows.has(k) ? 'miss' : 'ok'}"><span class="seq">#${k + 1}</span>${x.name}</div>`).join('');
+  document.getElementById('rl').innerHTML = res.map((r, k) => `<div class="row ${r.ok ? 'ok' : 'miss'}"><span class="seq">${k + 1}</span>${r.name}<span class="st">${r.st}</span></div>`).join('');
+  const H = REPLAY.length * ROW;
+  const sv = document.getElementById('sv');
+  sv.setAttribute('viewBox', `0 0 100 ${H}`);
+  sv.style.height = `${H}px`;
+  sv.innerHTML = res.map((r, k) => {
+    const y1 = r.to * ROW + 22;
+    const y2 = k * ROW + 22;
+    const col = r.ok ? '#3f8f6b' : '#ff6f59';
+    return `<line x1="100" y1="${y2}" x2="0" y2="${y1}" stroke="${col}" stroke-width="2.5" vector-effect="non-scaling-stroke"${r.ok ? '' : ' stroke-dasharray="6 4"'}/>`;
+  }).join('');
+  document.getElementById('cnt2').textContent = `${wasted} relancé${wasted > 1 ? 's' : ''} pour rien sur 9`;
+}
+
+const mr = document.getElementById('mr');
+const mp = document.getElementById('mp');
+function setPlace(v) { byPlace = v; mr.setAttribute('aria-pressed', !v); mp.setAttribute('aria-pressed', v); draw2(); }
+mr.addEventListener('click', () => setPlace(false));
+mp.addEventListener('click', () => setPlace(true));
+document.getElementById('shuf').addEventListener('click', () => {
+  dur = ITEMS.map(() => STAGES.map(() => 1 + Math.floor(Math.random() * 6)));
+  draw2();
+});
+
+edited = 'audit a';
+draw1();
+draw2();
+}
+</script>
+</body>
+</html>

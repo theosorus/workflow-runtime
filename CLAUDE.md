@@ -4,7 +4,7 @@ Runtime de dynamic workflows, compatible avec le format de Claude Code, qui orch
 
 ## Statut
 
-Phase de cadrage : pas encore de code. Langage : TypeScript (D13) ; le reste de la stack est ouvert. Avant d'écrire du code, de créer un projet (package.json, tsconfig) ou d'ajouter une dépendance, vérifier que la question correspondante est tranchée dans `docs/decisions.md`. Sinon, la poser à l'utilisateur.
+Construction du noyau (D16 à D19). Langage : TypeScript (D13), Node, paquet npm avec CLI `dw`. Avant d'écrire du code, de créer un projet (package.json, tsconfig) ou d'ajouter une dépendance, vérifier que la question correspondante est tranchée dans `docs/decisions.md`. Sinon, la poser à l'utilisateur.
 
 ## Où est quoi
 
@@ -12,6 +12,9 @@ Phase de cadrage : pas encore de code. Langage : TypeScript (D13) ; le reste de 
 - `docs/open-questions.md` : tout ce qui n'est pas décidé, y compris les propositions déjà discutées. Une proposition n'est pas une décision.
 - `docs/claude-code-compat.md` : comportement de référence du format Claude Code.
 - `docs/harnesses.md` : Claude Code, Codex, OpenCode.
+- `docs/prior-art/` : analyses des projets existants (dont `@fish59fish/dynamic-workflows`).
+- `docs/idees-a-reprendre.md` : idées à reprendre ; la consulter avant de construire une partie du runtime.
+- `research/` : expériences qui ont servi à trancher une question (par exemple Q3). Pas du code du runtime.
 
 Quand une question est tranchée avec l'utilisateur : la retirer de `open-questions.md` et l'ajouter à `decisions.md` avec la date et la raison.
 

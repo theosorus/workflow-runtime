@@ -12,7 +12,7 @@ Vérifié sur npm le 2026-12-15 :
 | Codex | `@openai/codex-sdk` | 0.177.4 | github.com/openai/codex |
 | OpenCode | `@opencode-ai/sdk` | 1.19.6 | non indiqué dans les métadonnées npm |
 
-Autre voie pour chacun : piloter le CLI en mode non interactif. À comparer avec le SDK.
+Autre voie pour chacun : piloter le CLI en mode non interactif. C'est le choix de `@fish59fish/dynamic-workflows` (`claude -p --output-format stream-json`, `codex exec --json`, un processus par agent, usage connu seulement à la fin). Sa propre doc cite le Claude Agent SDK et le Codex App Server comme surfaces plus riches (événements en streaming, reprise de session) ; le Codex App Server reste à vérifier de notre côté. Le budget strict (D7) et le flux d'activité en direct poussent vers les SDK.
 
 ## À vérifier pour chaque harnais
 
