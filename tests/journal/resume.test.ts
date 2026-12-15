@@ -66,14 +66,22 @@ describe('journal file', () => {
 
   it('records racy scopes, including parallel() ids allocated in an order that depends on timing', async () => {
     await withTempDir(async (dir) => {
-      const executor = echo({ latencyMs: (req) => (req.prompt === 'a' ? 30 : 2) });
+      let releaseA!: () => void;
+      const beforeA = new Promise<void>((resolve) => { releaseA = resolve; });
+      const executor = echo({
+        async respond({ prompt }) {
+          if (prompt === 'a') await beforeA;
+          if (prompt === 'pb') releaseA();
+          return { text: `R:${prompt}`, usage: { output: 5 } };
+        },
+      });
       const result = await pass(
         dir,
         `return await Promise.all([
           (async () => { await agent('a', ${RO}); return parallel([() => agent('pa', ${RO})]) })(),
           (async () => { await agent('b', ${RO}); return parallel([() => agent('pb', ${RO})]) })(),
         ])`,
-        { executor, runId: 'wf_racy' },
+        { executor, runId: 'wf_racy', timeoutMs: 2000 },
       );
       expect(result.racyScopes).toEqual(['']);
       // 'b' finished first, so its parallel() got the id par0.
