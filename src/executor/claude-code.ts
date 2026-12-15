@@ -219,7 +219,7 @@ export function translateClaudePermissions(permissions: AgentPermissions): Claud
 
 export class ClaudeCodeExecutor implements Executor {
   readonly id: string;
-  readonly protocolVersion = '2';
+  readonly protocolVersion = '3';
   readonly capabilities: ExecutorCapabilities = CLAUDE_CODE_CAPABILITIES;
   private readonly options: ClaudeCodeExecutorOptions;
   private loaded: Promise<ClaudeQueryFunction> | undefined;
@@ -232,6 +232,11 @@ export class ClaudeCodeExecutor implements Executor {
   plan(input: CallPlanInput): CallPlan {
     const plan = translateClaudePermissions(input.permissions);
     return { gaps: plan.gaps, readOnly: plan.readOnly };
+  }
+
+  matchesModel(allowed: string, observed: string): boolean {
+    return allowed === observed ||
+      (['haiku', 'sonnet', 'opus', 'fable'].includes(allowed) && observed.startsWith(`claude-${allowed}-`));
   }
 
   async run(request: AgentRequest, ctx: ExecutorContext): Promise<AgentResult> {
@@ -262,12 +267,15 @@ export class ClaudeCodeExecutor implements Executor {
       abortController,
       cwd: request.cwd,
       includePartialMessages: true,
+      verbatimPrompts: true,
+      permissionPrompts: 'none',
       permissionMode: permissions.permissionMode,
       ...(permissions.tools === undefined ? {} : { tools: permissions.tools }),
       ...(permissions.allowedTools.length === 0 ? {} : { allowedTools: permissions.allowedTools }),
       ...(permissions.disallowedTools.length === 0 ? {} : { disallowedTools: permissions.disallowedTools }),
       ...(permissions.strictMcpConfig ? { strictMcpConfig: true, mcpServers: {} } : {}),
       ...(request.model === undefined ? {} : { model: request.model }),
+      ...(request.allowedModels === undefined ? {} : { settings: { availableModels: [...request.allowedModels] } }),
       ...(typeof request.effort === 'string' ? { effort: request.effort } : {}),
       ...(request.schema === undefined ? {} : { outputFormat: { type: 'json_schema', schema: request.schema } }),
       ...(request.agentType === undefined ? {} : { agent: request.agentType }),
@@ -502,10 +510,12 @@ class ClaudeRunState {
   }
 
   result(aborted: boolean): AgentResult {
-    const base: Pick<AgentResult, 'usage' | 'model' | 'session'> = {
+    const observedModels = Object.keys(this.final?.modelUsage ?? {});
+    const base: Pick<AgentResult, 'usage' | 'model' | 'session' | 'observedModels'> = {
       usage: this.finalUsage(),
       ...(this.model === undefined ? {} : { model: this.model }),
       ...(this.session === undefined ? {} : { session: this.session }),
+      ...(observedModels.length === 0 ? {} : { observedModels }),
     };
     const fail = (error: AgentError): AgentResult => ({ status: 'error', error, ...base });
     if (this.capabilityError !== undefined) return fail({ code: 'CAPABILITY', message: this.capabilityError });

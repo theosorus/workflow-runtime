@@ -37,6 +37,7 @@ interface PreparedCall {
   options: AgentOptions;
   executor: Executor;
   model: string | undefined;
+  allowedModels: readonly string[] | undefined;
   schema: CompiledSchema | undefined;
   canWrite: boolean;
   /** The executor's translation of the permissions (gaps, read-only guarantee). */
@@ -91,6 +92,7 @@ export async function runAgent(
     throw new WorkflowError('UNKNOWN_EXECUTOR', `unknown executor "${executorId}" (registered: ${known})`);
   }
   const model = run.authorizer.authorize(executorId, options.model);
+  const allowedModels = run.authorizer.allowedModels(executorId);
   if (options.agentType !== undefined && !executor.capabilities.agentType) {
     throw new WorkflowError('CAPABILITY', `executor "${executorId}" cannot run agentType "${options.agentType}"`);
   }
@@ -99,6 +101,7 @@ export async function runAgent(
   const plan = planCall(executor, {
     permissions: options.dw.permissions,
     ...(model === undefined ? {} : { model }),
+    ...(allowedModels === undefined ? {} : { allowedModels }),
     ...(options.effort === undefined ? {} : { effort: options.effort }),
     ...(options.agentType === undefined ? {} : { agentType: options.agentType }),
     ...(schema === undefined ? {} : { schema: schema.schema }),
@@ -197,6 +200,7 @@ export async function runAgent(
     options,
     executor,
     model,
+    allowedModels,
     schema,
     canWrite: writer,
     plan,
@@ -391,16 +395,18 @@ async function attemptLoop(call: PreparedCall, cwd: string, usage: Usage, progre
       label: call.ref.label,
       signal: run.signal,
       ...(call.model === undefined ? {} : { model: call.model }),
+      ...(call.allowedModels === undefined ? {} : { allowedModels: call.allowedModels }),
       ...(options.effort === undefined ? {} : { effort: options.effort }),
       ...(schema === undefined ? {} : { schema: schema.schema }),
       ...(options.agentType === undefined ? {} : { agentType: options.agentType }),
       ...(call.ref.phase === undefined ? {} : { phase: call.ref.phase }),
     };
     const result = await runAttempt(call, request, attempt, usage);
-    if (result.model !== undefined || result.session !== undefined) {
+    if (result.model !== undefined || result.session !== undefined || result.observedModels !== undefined) {
       progress.harness = {
         ...(result.model === undefined ? {} : { model: result.model }),
         ...(result.session === undefined ? {} : { session: result.session }),
+        ...(result.observedModels === undefined ? {} : { observedModels: [...result.observedModels] }),
       };
     }
 
@@ -428,6 +434,18 @@ async function attemptLoop(call: PreparedCall, cwd: string, usage: Usage, progre
         error: { name: 'AgentError', message: result.error?.message ?? 'the agent failed', code: code ?? 'AGENT_ERROR', kind: 'Error' },
         ...(typeof result.error?.retryable === 'boolean' ? { retryable: result.error.retryable } : {}),
         ...(typeof result.error?.resetsAt === 'number' && Number.isFinite(result.error.resetsAt) ? { resetsAt: result.error.resetsAt } : {}),
+      };
+    }
+    const { allowedModels } = call;
+    const observed = result.observedModels ?? (result.model === undefined ? [] : [result.model]);
+    const unexpected = allowedModels === undefined ? undefined : observed.find((actual) =>
+      !allowedModels.some((allowed) => executor.matchesModel?.(allowed, actual) ?? allowed === actual),
+    );
+    if (unexpected !== undefined) {
+      return {
+        status: 'error',
+        thrown: true,
+        error: { name: 'WorkflowError', message: `executor "${executor.id}" reported an unapproved model "${unexpected}"`, code: 'NOT_AUTHORIZED', kind: 'Error' },
       };
     }
     if (!schema) return { status: 'ok', value: result.text ?? '' };

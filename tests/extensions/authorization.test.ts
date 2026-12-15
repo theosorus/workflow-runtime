@@ -33,6 +33,18 @@ describe('allowed executors and models (D5)', () => {
     expect(result.result).toBe('fake: x');
   });
 
+  it('fails a protected call if the harness reports a different model', async () => {
+    const executor = new FakeExecutor({ respond: () => ({ model: 'another-model', usage: { output: 3 } }) });
+    const result = await run(TRY("agent('x', { model: 'chosen-model' })"), {
+      executor,
+      permissionsConfig: { executors: { fake: { enabled: true, models: ['chosen-model'] } } },
+    });
+    expect(result.result).toBe('NOT_AUTHORIZED: executor "fake" reported an unapproved model "another-model"');
+    expect(executor.calls[0]?.request.allowedModels).toEqual(['chosen-model']);
+    expect(result.usage.output).toBe(3);
+    expect(result.agents[0]?.status).toBe('error');
+  });
+
   it('uses defaultModel for an agent without model, and refuses such an agent without it', async () => {
     const withDefault = await run(TRY("agent('x')"), {
       permissionsConfig: { executors: { fake: { enabled: true, models: ['haiku'], defaultModel: 'haiku' } } },

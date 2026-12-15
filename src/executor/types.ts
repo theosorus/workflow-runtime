@@ -64,6 +64,8 @@ export type JsonSchema = Record<string, unknown>;
 export interface AgentRequest {
   prompt: string;
   model?: string;
+  /** Explicit model policy from the runtime, where available. */
+  allowedModels?: readonly string[];
   effort?: Effort;
   /** Working directory of the agent: the run cwd, or a git worktree. */
   cwd: string;
@@ -147,6 +149,8 @@ export interface AgentResult {
   error?: AgentError;
   /** Model the harness actually used, in its own naming. */
   model?: string;
+  /** Model ids observed in the harness's usage data, including subagents when reported. */
+  observedModels?: readonly string[];
   /** Harness session (transcript) of the attempt, to find it again. */
   session?: string;
 }
@@ -179,6 +183,7 @@ export interface ExecutorContext {
 export interface CallPlanInput {
   permissions: AgentPermissions;
   model?: string;
+  allowedModels?: readonly string[];
   effort?: Effort;
   agentType?: string;
   schema?: JsonSchema;
@@ -204,6 +209,8 @@ export interface Executor {
    * it (agent() throws). Without plan(), the capabilities decide.
    */
   plan?(input: CallPlanInput): CallPlan;
+  /** Reconciles a requested model alias with a model id reported by this harness. */
+  matchesModel?(allowed: string, observed: string): boolean;
   run(request: AgentRequest, ctx: ExecutorContext): Promise<AgentResult>;
   close?(): Promise<void>;
 }

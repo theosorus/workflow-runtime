@@ -101,6 +101,8 @@ export interface AgentUsageEvent {
 export interface HarnessInfo {
   /** Model the harness actually used, in its own naming. */
   model?: string;
+  /** Model ids recorded by the harness for this attempt, including delegated calls when available. */
+  observedModels?: readonly string[];
   /** Harness session (transcript) of the attempt. */
   session?: string;
 }

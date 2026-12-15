@@ -206,7 +206,14 @@ export function openCodeSessionRules(plan: OpenCodePermissionPlan, agentRules: P
       rules.push({ permission: key, pattern: '*', action: 'allow' });
     }
     for (const rule of agentRules) {
-      if (granted.has(rule.permission) || rule.permission === 'external_directory') rules.push({ ...rule });
+      if (rule.permission === '*' && rule.pattern === '*' && rule.action === 'allow') continue;
+      for (const permission of granted) {
+        if (wildcardMatch(permission, rule.permission)) rules.push({ ...rule, permission });
+      }
+      if (!granted.has('external_directory') && (rule.permission === 'external_directory' ||
+        (rule.action !== 'allow' && wildcardMatch('external_directory', rule.permission)))) {
+        rules.push({ ...rule, permission: 'external_directory' });
+      }
     }
   }
   for (const key of plan.deny) rules.push({ permission: key, pattern: '*', action: 'deny' });
@@ -234,7 +241,7 @@ export function parseOpenCodeModel(model: string): { providerID: string; modelID
 
 export class OpenCodeExecutor implements Executor {
   readonly id: string;
-  readonly protocolVersion = '2';
+  readonly protocolVersion = '3';
   readonly capabilities: ExecutorCapabilities = OPENCODE_CAPABILITIES;
   private readonly options: OpenCodeExecutorOptions;
   private hubPromise: Promise<OpenCodeHub> | undefined;
@@ -253,6 +260,13 @@ export class OpenCodeExecutor implements Executor {
       plan.gaps.push({
         kind: 'read-only',
         message: 'OpenCode restricts agent tools, but inherited plugins may write; the journal treats this agent as a writer',
+      });
+    }
+    if (input.allowedModels !== undefined && plan.grant.includes('task')) {
+      plan.gaps.push({
+        kind: 'tool-lists',
+        tools: ['task'],
+        message: 'OpenCode delegation is disabled with a model allowlist because subagents can select their own models',
       });
     }
     return { gaps: plan.gaps, readOnly: false };
@@ -431,10 +445,12 @@ class OpenCodeHub {
       if (attemptedPrompt && !completedSession) void stop();
     };
     try {
+      const permission = openCodeSessionRules(plan, agent.permission);
+      if (request.allowedModels !== undefined) permission.push({ permission: 'task', pattern: '*', action: 'deny' });
       const session = await this.request((signal) => this.api.createSession({
         directory,
         title: `dw ${ctx.runId} ${request.label}`.slice(0, 200),
-        permission: openCodeSessionRules(plan, agent.permission),
+        permission,
       }, signal), request.signal);
       if (request.signal.aborted) return cancelled();
       watcher.root = session.id;
@@ -530,7 +546,7 @@ interface Finished {
 class SessionWatcher {
   root = '';
   readonly sessions = new Set<string>();
-  private readonly usageByMessage = new Map<string, { usage: Usage; completed: boolean }>();
+  private readonly usageByMessage = new Map<string, { usage: Usage; completed: boolean; model: string }>();
   /** Assistant messages of the root session, as the events announced them. */
   private readonly rootAssistants = new Set<string>();
   private readonly reported = new Set<string>();
@@ -668,7 +684,7 @@ class SessionWatcher {
     const key = JSON.stringify([sessionID, info.id]);
     const completed = info.time.completed !== undefined;
     if (!completed && this.usageByMessage.get(key)?.completed) return;
-    this.usageByMessage.set(key, { usage: assistantUsage(info), completed });
+    this.usageByMessage.set(key, { usage: assistantUsage(info), completed, model: `${info.providerID}/${info.modelID}` });
   }
 
   /**
@@ -763,10 +779,12 @@ class SessionWatcher {
 
     const last = assistants.at(-1);
     const lastParts = messages.at(-1)?.info.role === 'assistant' ? (messages.at(-1)?.parts ?? []) : [];
-    const base: Pick<AgentResult, 'usage' | 'model' | 'session'> = {
+    const observedModels = [...new Set([...this.usageByMessage.values()].map((entry) => entry.model))];
+    const base: Pick<AgentResult, 'usage' | 'model' | 'session' | 'observedModels'> = {
       usage: this.streamedUsage(),
       session: this.root,
       ...(last === undefined ? {} : { model: `${last.providerID}/${last.modelID}` }),
+      ...(observedModels.length === 0 ? {} : { observedModels }),
     };
     if (finished.error) return { status: 'error', error: finished.error, ...base };
     if (!last) return { status: 'error', error: { code: 'HARNESS', message: 'OpenCode ended without an answer' }, ...base };

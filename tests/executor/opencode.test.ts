@@ -77,6 +77,12 @@ describe('OpenCode adapter: permissions (D6)', () => {
     expect(allowed).toEqual(['StructuredOutput', 'read', 'grep', 'grep', 'read']);
   });
 
+  it('keeps a scoped native restriction with a wildcard permission name', () => {
+    const plan = translateOpenCodePermissions({ mode: 'read-only', tools: { allow: ['read'] } });
+    const rules = openCodeSessionRules(plan, [{ permission: 're*', pattern: 'notes/*', action: 'deny' }]);
+    expect(rules.at(-1)).toEqual({ permission: 'read', pattern: 'notes/*', action: 'deny' });
+  });
+
   it('translates allow and deny lists and reports what it cannot apply exactly', () => {
     const write = translateOpenCodePermissions({ mode: 'write', tools: { allow: ['Read', 'Write', 'github_create_issue', 'notebook'], deny: ['edit'] } });
     expect(write.restrictive).toBe(true);
@@ -111,6 +117,7 @@ describe('OpenCode adapter: one agent', () => {
       text: 'pong',
       session: 'ses_0001',
       model: 'deepseek/deepseek-flash',
+      observedModels: ['deepseek/deepseek-flash'],
       usage: { input: 10, output: 7, cacheRead: 1, cacheWrite: 0, costUsd: 0.001 },
     });
     const session = fake.sessions.get('ses_0001');
@@ -119,6 +126,21 @@ describe('OpenCode adapter: one agent', () => {
     expect(usage.at(-1)).toEqual({ input: 10, output: 7, cacheRead: 1, cacheWrite: 0, costUsd: 0.001 });
     await executor.close();
     expect(fake.closed).toBe(true);
+  });
+
+  it('blocks delegation when the runtime provided a model allowlist', async () => {
+    const { fake, executor } = setup();
+    try {
+      const result = await executor.run(request({
+        model: 'deepseek/deepseek-flash', allowedModels: ['deepseek/deepseek-flash'],
+      }), context().ctx);
+      expect(result.status).toBe('ok');
+      expect(fake.sessions.get('ses_0001')?.permission.at(-1)).toEqual({
+        permission: 'task', pattern: '*', action: 'deny',
+      });
+    } finally {
+      await executor.close();
+    }
   });
 
   it('reports tool calls, tool results and text as activity', async () => {

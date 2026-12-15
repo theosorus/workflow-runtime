@@ -139,6 +139,8 @@ describe('Claude Code adapter: query options', () => {
       agent: 'reviewer',
       includePartialMessages: true,
       permissionMode: 'default',
+      permissionPrompts: 'none',
+      verbatimPrompts: true,
       strictMcpConfig: true,
       mcpServers: {},
       tools: ['Read', 'Grep', 'Glob', 'WebFetch', 'WebSearch'],
@@ -147,6 +149,16 @@ describe('Claude Code adapter: query options', () => {
     });
     expect(options?.abortController).toBeInstanceOf(AbortController);
     expect(options?.env).toBeUndefined();
+  });
+
+  it('passes the configured model allowlist to the harness and recognises a reported family alias', async () => {
+    const sdk = simulatedSdk(() => [init(), success()]);
+    const result = await run("return agent('answer', { model: 'haiku' })", {
+      executors: [new ClaudeCodeExecutor({ query: sdk.query })],
+      permissionsConfig: { executors: { 'claude-code': { enabled: true, models: ['haiku'] } } },
+    });
+    expect(result.result).toBe('pong');
+    expect(sdk.calls[0]?.options.settings).toEqual({ availableModels: ['haiku'] });
   });
 
   it('lays the configured environment over the runtime one, removing nothing else', async () => {
@@ -182,6 +194,7 @@ describe('Claude Code adapter: messages', () => {
       text: 'pong',
       structured: { answer: 'pong' },
       model: 'claude-haiku-4-5',
+      observedModels: ['claude-haiku-4-5'],
       session: 'sess-1',
       usage: { input: 12, output: 7, cacheRead: 100, cacheWrite: 20, costUsd: 0.0012 },
     });
@@ -320,7 +333,9 @@ describe('Claude Code adapter in a run', () => {
     expect(result.journal.entries.map((e) => e.call.canWrite)).toEqual([true, true]);
     expect(eventsOf(result.events, 'permission.gap')).toEqual([expect.objectContaining({ gap: 'read-only' })]);
     expect(eventsOf(result.events, 'agent.usage').length).toBeGreaterThan(0);
-    expect(eventsOf(result.events, 'agent.end')[0]?.harness).toEqual({ model: 'claude-haiku-4-5', session: 'sess-1' });
+    expect(eventsOf(result.events, 'agent.end')[0]?.harness).toEqual({
+      model: 'claude-haiku-4-5', session: 'sess-1', observedModels: ['claude-haiku-4-5'],
+    });
     expect(result.usage).toMatchObject({ output: 14, costUsd: 0.0024 });
   });
 

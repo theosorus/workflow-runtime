@@ -22,6 +22,8 @@ export interface ExecutorAuthorization {
 export interface Authorizer {
   /** Throws NOT_AUTHORIZED. Returns the model to pass to the executor. */
   authorize(executorId: string, model: string | undefined): string | undefined;
+  /** Explicit policy to pass along to the harness. Undefined means any model may run. */
+  allowedModels(executorId: string): readonly string[] | undefined;
 }
 
 export function validatePermissionsConfig(config: unknown): PermissionsConfig {
@@ -69,11 +71,12 @@ export function validatePermissionsConfig(config: unknown): PermissionsConfig {
  */
 export function createAuthorizer(config: PermissionsConfig | undefined): Authorizer {
   if (config === undefined) {
-    return { authorize: (_executorId, model) => model };
+    return { authorize: (_executorId, model) => model, allowedModels: () => undefined };
   }
+  const get = (id: string) => Object.hasOwn(config.executors, id) ? config.executors[id] : undefined;
   return {
     authorize(executorId, model) {
-      const entry = Object.hasOwn(config.executors, executorId) ? config.executors[executorId] : undefined;
+      const entry = get(executorId);
       if (!entry || !entry.enabled) {
         throw new WorkflowError('NOT_AUTHORIZED', `executor "${executorId}" is not enabled in the permissions configuration`);
       }
@@ -92,6 +95,10 @@ export function createAuthorizer(config: PermissionsConfig | undefined): Authori
         );
       }
       return model;
+    },
+    allowedModels(executorId) {
+      const models = get(executorId)?.models;
+      return Array.isArray(models) ? [...models] : undefined;
     },
   };
 }
