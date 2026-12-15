@@ -7,16 +7,7 @@ import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { FakeExecutor } from '../../src/executor/fake.js';
 import { FileJournal, type FileJournalOptions } from '../../src/journal/file-journal.js';
-import type {
-  Journal,
-  JournalCall,
-  JournalDecision,
-  JournalOpenInfo,
-  JournalOutcome,
-  JournalRunInfo,
-  JournalRunSummary,
-  RerunInfo,
-} from '../../src/journal/types.js';
+import type { JournalCall, JournalDecision, RerunInfo } from '../../src/journal/types.js';
 import { runWorkflow, type RunResult } from '../../src/run.js';
 import { META } from '../helpers.js';
 
@@ -99,38 +90,35 @@ export interface TraceEntry {
 }
 
 /**
- * Wraps a resuming FileJournal and records, on one clock, when each call is
+ * Records, on one clock, when each call to a resuming FileJournal is
  * issued and when each hit is served. As in the simulation, a hit is
  * "served" at the instant the scheduler decides it (the value reaches the
  * script a few microtasks later).
  */
-export class TracingJournal implements Journal {
-  readonly runId: string;
-  readonly trace: TraceEntry[] = [];
-  private clock = 0;
-  private readonly inner: FileJournal;
+class TracingJournal extends FileJournal {
+  readonly trace: TraceEntry[];
+  private readonly clock: { tick: number };
 
   constructor(options: Omit<FileJournalOptions, 'observer'>) {
-    this.inner = new FileJournal({
+    const trace: TraceEntry[] = [];
+    const clock = { tick: 0 };
+    super({
       ...options,
       observer: {
         hit: ({ callId }) => {
-          const entry = this.trace.find((t) => t.call.callId === callId);
-          if (entry) entry.served = this.clock++;
+          const entry = trace.find((t) => t.call.callId === callId);
+          if (entry) entry.served = clock.tick++;
         },
       },
     });
-    this.runId = this.inner.runId;
+    this.trace = trace;
+    this.clock = clock;
   }
 
-  async open(run: JournalRunInfo): Promise<JournalOpenInfo | undefined> {
-    return this.inner.open?.(run);
-  }
-
-  async begin(call: JournalCall): Promise<JournalDecision> {
-    const entry: TraceEntry = { issued: this.clock++, call };
+  override async begin(call: JournalCall): Promise<JournalDecision> {
+    const entry: TraceEntry = { issued: this.clock.tick++, call };
     this.trace.push(entry);
-    const decision = await this.inner.begin(call);
+    const decision = await super.begin(call);
     if (decision.kind === 'hit') {
       entry.kind = 'hit';
       entry.sourceSeq = decision.outcome.source?.seq ?? -1;
@@ -140,32 +128,17 @@ export class TracingJournal implements Journal {
     }
     return decision;
   }
-
-  start(call: JournalCall): Promise<void> {
-    return this.inner.start ? this.inner.start(call) : Promise.resolve();
-  }
-
-  record(call: JournalCall, outcome: JournalOutcome): Promise<void> {
-    return this.inner.record(call, outcome);
-  }
-
-  racy(path: string): void {
-    this.inner.racy?.(path);
-  }
-
-  end(summary: JournalRunSummary): Promise<void> {
-    return this.inner.end(summary);
-  }
 }
 
 /** A call of the original run, read straight from the journal file. */
 export interface OriginalEntry {
   seq: number;
+  startLine: number;
   key: string;
   slot: string;
   path: string;
   canWrite: boolean;
-  done: boolean;
+  resultLine?: number;
 }
 
 export interface OriginalRun {
@@ -179,22 +152,22 @@ export async function readOriginal(file: string): Promise<OriginalRun> {
   const entries: OriginalEntry[] = [];
   const racyScopes = new Set<string>();
   let generations = 0;
-  for (const text of lines) {
+  for (const [index, text] of lines.entries()) {
     const line = JSON.parse(text) as Record<string, unknown>;
     if (line['type'] === 'generation') generations++;
     if (generations > 1) break;
     if (line['type'] === 'started') {
       entries.push({
         seq: line['seq'] as number,
+        startLine: index,
         key: line['key'] as string,
         slot: line['slot'] as string,
         path: line['path'] as string,
         canWrite: line['canWrite'] as boolean,
-        done: false,
       });
     } else if (line['type'] === 'result') {
       const entry = entries.find((e) => e.seq === line['seq']);
-      if (entry) entry.done = true;
+      if (entry) entry.resultLine = index;
     } else if (line['type'] === 'racy') {
       racyScopes.add(line['path'] as string);
     } else if (line['type'] === 'end') {
@@ -205,10 +178,9 @@ export async function readOriginal(file: string): Promise<OriginalRun> {
 }
 
 /**
- * The simulation's oracle. A cached result is exposed if a writer that
- * started before it in the original run was not itself reused unchanged,
- * or if a new writer inserted before it (by slot) was issued before the
- * result was served.
+ * A saved result can observe any writer that started before it completed.
+ * A new writer issued before a hit can also affect it if the writer replaces
+ * a call that started before that saved result completed.
  */
 export function exposedHits(trace: TraceEntry[], original: OriginalRun): number {
   const byKey = new Map(original.entries.map((e) => [e.key, e]));
@@ -220,14 +192,17 @@ export function exposedHits(trace: TraceEntry[], original: OriginalRun): number 
     .filter((t) => t.kind === 'live' && t.call.canWrite && !byKey.has(t.call.identity.key))
     .map((t) => ({
       issued: t.issued,
-      cpSeq: original.racyScopes.has(t.call.path) ? null : (bySlot.get(t.call.slot)?.seq ?? null),
+      counterpart: original.racyScopes.has(t.call.path) ? undefined : bySlot.get(t.call.slot),
     }));
   let bad = 0;
   for (const h of hits) {
     const seq = h.sourceSeq as number;
     const served = h.served as number;
-    const staleWriter = oldWriters.some((w) => w.seq < seq && !reused.has(w.seq));
-    const insertedBefore = newWriters.some((n) => n.issued < served && (n.cpSeq === null || n.cpSeq < seq));
+    const originalCall = original.entries.find((entry) => entry.seq === seq);
+    const savedResultLine = originalCall?.resultLine ?? Infinity;
+    const staleWriter = oldWriters.some((writer) => writer.startLine < savedResultLine && !reused.has(writer.seq));
+    const insertedBefore = newWriters.some((writer) => writer.issued < served &&
+      (writer.counterpart === undefined || writer.counterpart.startLine < savedResultLine));
     if (staleWriter || insertedBefore) bad++;
   }
   return bad;

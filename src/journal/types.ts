@@ -3,7 +3,7 @@ import type { AgentPermissions, Effort, JsonSchema, Usage } from '../executor/ty
 /**
  * Interface between agent() and the run journal. `NoReuseJournal` never
  * reuses anything; `FileJournal` persists the run and implements D15 on
- * resume (structural identity, cache served in original start order,
+ * resume (structural identity, cache released in original completion order,
  * barriers set by writers).
  *
  * Call order for one agent: begin, then for a live call start (when the
@@ -23,7 +23,7 @@ export interface Journal {
   /**
    * Called for every agent() call that passed validation, authorization and
    * the caps, before it runs. Asynchronous because a "hit" may have to wait
-   * until every call that started before it in the original run is decided.
+   * for earlier results and the writers that might have affected this call.
    */
   begin(call: JournalCall): Promise<JournalDecision>;
   /**
@@ -57,7 +57,18 @@ export interface JournalRunInfo {
   workflow: string;
   /** sha256 of the root script source. */
   scriptHash: string;
+  /** Opaque fingerprint of the execution context, independent of script edits. */
+  contextKey?: string;
+  /** Opaque fingerprint of arguments and run options used to recognize an unchanged plan. */
+  planKey?: string;
+  /** Confirms file-backed child workflows still match the previous generation. */
+  verifyChildScripts?(scripts: readonly JournalScriptDependency[]): Promise<boolean>;
   probe: JournalRunProbe;
+}
+
+export interface JournalScriptDependency {
+  path: string;
+  hash: string;
 }
 
 export interface JournalOpenInfo {
@@ -66,7 +77,12 @@ export interface JournalOpenInfo {
   /** 0 for a fresh run, then 1, 2... for each resume of the same run. */
   generation: number;
   /** Set when the run resumes: the generation resumed and the saved calls available for reuse. */
-  resumed?: { fromGeneration: number; entries: number };
+  resumed?: { fromGeneration: number; entries: number; discarded?: JournalDiscard };
+}
+
+export interface JournalDiscard {
+  reason: 'context-changed';
+  entries: number;
 }
 
 /** Everything that determines what an agent does. Hashed into `identity.contentHash`. */
@@ -157,14 +173,15 @@ export interface JournalEntryRef {
  * - input-changed: same as changed, but only the prompt differs and a new result reached the
  *   call's lineage before it was issued (the change most likely comes from that input).
  * - new: no saved call has this identity nor stood at this slot (added to the script, or never launched).
- * - after-writer: the saved result started after a writer that had to run again (D15 barrier).
+ * - after-writer: the saved result falls within the invalidation barrier of a writer.
+ * - overlap: a changed or unverified plan must re-execute a concurrent window that contains a writer.
  * - unfinished: the saved call started and never recorded a result (stopped or crashed in flight).
  * - failed: the saved call ended with an error or was skipped; only successful results are reused.
  * - removed: the saved call had already been declared removed (the script reached it too late).
  */
-export type RerunReason = 'changed' | 'input-changed' | 'new' | 'after-writer' | 'unfinished' | 'failed' | 'removed';
+export type RerunReason = 'changed' | 'input-changed' | 'new' | 'after-writer' | 'overlap' | 'unfinished' | 'failed' | 'removed';
 
-export const RERUN_REASONS: readonly RerunReason[] = ['changed', 'input-changed', 'new', 'after-writer', 'unfinished', 'failed', 'removed'];
+export const RERUN_REASONS: readonly RerunReason[] = ['changed', 'input-changed', 'new', 'after-writer', 'overlap', 'unfinished', 'failed', 'removed'];
 
 export interface RerunInfo {
   reason: RerunReason;
@@ -174,6 +191,8 @@ export interface RerunInfo {
   changedFields?: string[];
   /** after-writer: the writer whose barrier invalidated the saved result. */
   barrier?: BarrierCause;
+  /** An unfinished writer may have applied effects before its result could be stored. */
+  effectsUncertain?: true;
 }
 
 /** The writer that set a barrier, and why it had to run (or "removed" for a writer gone from the script). */
@@ -203,4 +222,8 @@ export interface JournalRunSummary {
   status: 'completed' | 'failed' | 'aborted';
   /** Scopes whose call order depended on response times (hand-written concurrency). */
   racyScopes: string[];
+  /** An executor's stop could not be confirmed. */
+  unconfirmed?: boolean;
+  /** Child workflows that executed, with the hashes of file-backed sources. */
+  childScripts?: JournalScriptDependency[];
 }

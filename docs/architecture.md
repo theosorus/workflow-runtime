@@ -154,7 +154,7 @@ Une ligne JSON par enregistrement, en ajout seulement :
 | `result` | Fin d'un appel : `seq`, `key`, `status` (`ok`, `skipped`, `error`), `value`, `usage`, `attempts`, `error`. Absente si l'appel a été interrompu par l'arrêt du run. |
 | `racy` | Une portée dont l'ordre dépend des temps de réponse. |
 | `hit`, `barrier`, `removed` | Décisions d'une reprise : appel enregistré servi depuis le journal, barrière posée (avec la raison et l'écrivain qui la pose), appel déclaré retiré. `rank` désigne l'appel parmi ceux que la génération pouvait réutiliser. |
-| `end` | Statut du run (`completed`, `failed`, `aborted`) et portées "racy". Absente après un plantage. |
+| `end` | Statut du run, portées dont le minutage a modifié l’ordre et marqueur `unconfirmed` si les effets d’un écrivain restent incertains. |
 
 Écritures : les lignes sont mises en file dans l'ordre, écrites par lots (`appendFile`) puis synchronisées (`fsync`) ; une promesse d'ajout ne se résout qu'une fois la ligne sur disque. `start()` et `record()` attendent leur ligne ; les lignes de décision partent sans attendre, mais toute ligne `started` ultérieure attend qu'elles soient sur disque (même file), donc aucun agent ne part avant que les décisions qui le précèdent soient durables. Après un échec d'écriture, le journal refuse tout (pas de trou dans le fichier) et le run échoue avec `JOURNAL_IO`.
 
@@ -172,53 +172,23 @@ Le résultat en cache compte à son usage d’origine dans `budget.spent()` et `
 
 ### La règle D15 (`scheduler.ts`)
 
-Portage de la règle "proposal" de `research/q3-journal/journal-sim.mjs`. Le rang d'un appel enregistré est sa place dans la liste repliée (l'ordre de démarrage d'origine).
+1. L’identité structurelle utilise la portée, le hash de l’appel et son numéro d’occurrence. Les libellés et les phases servent à l’affichage.
+2. Le journal garde séparément l’ordre des démarrages et l’ordre où les résultats sont devenus disponibles. Une ligne `hit` peut préciser le nouvel ordre d’observation d’un résultat calculé dans une ancienne génération.
+3. Lorsqu’un écrivain doit tourner, la barrière remonte aux résultats qui ont pu observer ses effets pendant leur exécution. Un lecteur peut avoir démarré avant cet écrivain. Seuls les résultats réussis peuvent être réutilisés.
+4. Une modification du script, des arguments ou du plan d’exécution déclenche un repli prudent au premier chevauchement avec un écrivain. Le runtime privilégie la réexécution des appels concernés tant que leur dépendance ne peut pas être démontrée. La reprise d’un plan identique conserve le cache quand les appels enregistrés restent compatibles.
+5. Si les résultats en attente dépendent d’un appel que le script ne peut plus atteindre, l’ordonnanceur le déclare retiré après la fin du tick courant. Un écrivain retiré pose aussi une barrière.
 
-1. **Identité.** `chemin|sha256(contenu)#occurrence`, calculée par `agent()`. `label` et `phase` n'en font pas partie.
-2. **Ordre d'origine.** Un résultat enregistré réussi n'est servi que quand tous les appels de rang inférieur sont tranchés (servis, relancés ou déclarés retirés). La vérification et la décision se font dans le même pas synchrone.
-3. **Barrière.** Un écrivain qui doit tourner pose une barrière à son rang : plus rien à ce rang ou après n'est servi. Écrivain modifié ou nouveau : au rang de l'appel enregistré à la même slot ; si la portée (ou une portée au-dessus) est "racy" dans un run ou dans l'autre, au plus tôt (rang non tranché le plus ancien). Écrivain inachevé, en échec, ou atteint après avoir été déclaré retiré : à son propre rang, ou au plus tôt pour le dernier cas.
-4. **Lecteurs.** Un appel dont l'exécuteur garantit la lecture seule (`canWrite: false`, D6) ne pose pas de barrière : seuls les appels dont le contenu change (ceux qui reçoivent son nouveau résultat) sont relancés. Sans garantie, l'appel est traité comme écrivain.
-5. **Quiescence.** Si des appels attendent leur tour et que rien n'est en cours côté hôte (aucun agent lancé, aucun sous-workflow en chargement), l'appel enregistré non tranché le plus ancien ne reviendra pas : il est déclaré retiré, avec une barrière s'il pouvait écrire. La vérification attend la fin du tick courant (`setImmediate`), pour laisser le script émettre les appels qui suivent un résultat servi.
-6. **Réutilisé seulement si réussi.** Un appel enregistré en erreur ou sauté est relancé.
+Le journal conserve une empreinte de contexte (`contextKey`) liée au dossier de travail canonique, à son commit Git et aux autorisations du run. Un changement écarte l’ancien cache et enregistre le motif `context-changed`. L’empreinte du plan (`planKey`) couvre les arguments et les paramètres d’exécution. Les valeurs brutes restent hors des empreintes enregistrées. Les fichiers de travail non committés et les paramètres externes du harnais peuvent être versionnés avec `resumeContext`. Les journaux plus anciens restent lisibles et leurs entrées sans contexte vérifiable sont traitées avec prudence.
 
-Raison de chaque relance, dans `agent.start.rerun` (et `AgentRecord.rerun`) : `changed` (contenu modifié, avec `changedFields`), `input-changed` (seul le prompt diffère et un nouveau résultat a atteint la lignée de l'appel), `new` (ni l'identité ni la slot n'existent dans le journal), `after-writer` (avec `barrier` : l'écrivain qui a posé la barrière et sa raison), `unfinished` (lancé, jamais fini), `failed`, `removed` (déclaré retiré avant que le script l'atteigne). `previous` pointe vers l'appel enregistré correspondant (génération, `seq`, `callId`, slot, label).
+L’écriture de `end` peut marquer des effets incertains. Après ce marqueur, ou après un crash avec un écrivain lancé sans résultat enregistré, le runtime demande de contrôler l’état des changements avant de reprendre avec `acknowledgeUnconfirmed`. Après un arrêt confirmé, un ancien résultat sans enregistrement garde le motif `unfinished`. Le journal n’applique aucune compensation aux effets du script.
 
-### Vérification contre la simulation
+### Vérification de la reprise
 
-`tests/journal/sim.ts` porte les formes, les modifications, les temps de réponse (2 à 41 ms, fonction du minutage et du prompt), les résultats (fonction du prompt) et l'oracle de "réutilisation exposée" de la simulation, sur le vrai runtime avec le `FakeExecutor`. L'oracle lit le journal d'origine directement, sans le code du runtime, et une trace de la reprise (émission de chaque appel, instant où chaque résultat servi est décidé). Chaque cas tourne sur 24 minutages ; chaque reprise doit aussi rendre exactement le résultat d'un run neuf du script modifié. `DW_SIM_REPORT=<fichier> npx vitest run tests/journal/sim-scenarios.test.ts` écrit le tableau.
-
-Relances moyennes / réutilisations exposées cumulées (simulation : 30 minutages, `node journal-sim.mjs` du 2026-12-15 ; runtime : 24 minutages, trois passes, concurrence 64) :
-
-| Cas | Agents | Simulation | Runtime |
-| --- | --- | --- | --- |
-| Reprise à l'identique, 7 formes | 5 à 18 | 0 / 0 | 0 / 0 |
-| Lecteur modifié, pipeline 2 étapes | 12 | 4,3 / 0 | 4,3 à 4,4 / 0 |
-| Lecteur modifié, pipeline 3 étapes | 18 | 9,6 / 0 | 9,5 à 9,6 / 0 |
-| Lecteur modifié, concurrence écrite à la main | 12 | 10 / 0 | 10 / 0 |
-| Lecteur modifié, séquence | 5 | 2 / 0 | 2 / 0 |
-| Écrivain modifié, pipeline 2 étapes | 12 | 3,4 / 0 | 3,3 à 3,4 / 0 |
-| Écrivain modifié, pipeline 3 étapes | 18 | 8,6 / 0 | 8,5 à 8,6 / 0 |
-| Écrivain modifié, concurrence écrite à la main | 12 | 8 / 0 | 5,7 / 0 |
-| Écrivain modifié, séquence | 5 | 4 / 0 | 4 / 0 |
-| Lecteur ajouté | 5 | 1 / 0 | 1 / 0 |
-| Écrivain ajouté | 5 | 4 / 0 | 4 / 0 |
-| Écrivain retiré | 5 | 3 / 0 | 3 / 0 |
-
-Avec 2 agents concurrents (l'ordre de démarrage diffère alors de l'ordre d'émission) : 0 relance sur une reprise à l'identique (pipeline 3 étapes, parallel de pipelines, concurrence à la main), 0 réutilisation exposée partout.
-
-Écarts avec la simulation :
-
-- **Décision atomique.** Dans la simulation, `await mayServe()` sépare la vérification ("tout ce qui précède est tranché, pas de barrière") de la décision. Dans le runtime, un écrivain modifié émis dans cet intervalle prenait ce rang encore non tranché comme barrière, après que le résultat avait été accordé : l'oracle a trouvé 1 réutilisation exposée par minutage (écrivain modifié, concurrence écrite à la main). La vérification et la décision sont maintenant un seul pas synchrone. La simulation a le même intervalle ; ses temps de microtâches ne l'y ont pas fait tomber.
-- **Écrivain modifié dans une portée "racy" : 5,7 relances au lieu de 8.** La barrière se pose au rang non tranché le plus ancien au moment où l'écrivain est émis. Dans le runtime, une valeur servie traverse le pont du royaume du script en quelques microtâches de plus : les lectures en cache sont tranchées avant que l'écrivain modifié soit émis, la barrière tombe plus tard. Les deux comportements respectent la règle ; l'oracle ne trouve aucune réutilisation exposée.
-- **Règle "racy" étendue** aux identifiants de `parallel()`, `pipeline()` et `workflow()`, et une slot sous une portée "racy" n'est pas fiable non plus (la simulation ne regarde que la portée elle-même). Plus prudent : la barrière d'un écrivain modifié ou nouveau tombe au plus tôt.
-- **Ordre de démarrage réel.** La simulation n'a pas de sémaphore. Le runtime enregistre l'ordre dans lequel les agents démarrent vraiment (après la place de concurrence et le worktree), pas l'ordre d'émission : un appel émis tôt mais lancé après un écrivain a pu lire ce qu'il a écrit.
-- **Appel en échec.** La simulation n'en a pas ; ici il est relancé, avec une barrière s'il peut écrire.
-- **`canWrite`** : un appel est traité comme écrivain si l'appel courant ou l'appel enregistré pouvait écrire (les capacités d'un exécuteur peuvent changer sans nouvelle version de protocole).
-- **Plusieurs reprises** : la simulation n'en fait qu'une. Le repli des générations est décrit plus haut ; une reprise de la reprise à l'identique ne relance rien (testé sur 5 minutages).
+La suite `tests/journal/sim-scenarios.test.ts` compare les résultats repris à ceux d’un run neuf pour différents ordres d’exécution, avec un oracle qui utilise les intervalles entre démarrage et résultat. Les tests d’intégration reproduisent aussi un lecteur qui voit l’écriture d’un agent démarré après lui, une deuxième reprise du run modifié, un changement de dossier ou de commit et un arrêt sans confirmation. Les cas à l’identique vérifient la réutilisation intégrale quand aucun appel ne doit être rejoué.
 
 ### Limites connues
 
-- Après une reprise où un appel relancé a rendu exactement le résultat enregistré, un résultat servi qui en dépend se trouve, dans la chronologie, avant l'appel relancé dont il dépend (il a été calculé dans la génération précédente). La reprise suivante ne peut servir les deux dans l'ordre : la quiescence déclare le premier retiré et les deux tournent à nouveau. Sûr, mais pas économe ; il faut un lecteur modifié qui rend le même texte.
+- Le journal enregistre les empreintes des sous-workflows chargés depuis le disque. Une empreinte manquante ou différente entraîne une reprise prudente. Un ancien journal ne contient que l’empreinte du script parent.
 - Un appel émis mais jamais lancé (en attente de place au moment de l'arrêt) n'a pas de ligne : à la reprise il est "nouveau" et, s'il peut écrire, pose sa barrière au plus tôt. En pratique il est émis après que les résultats en cache ont été servis, donc sans effet, mais ce n'est pas garanti.
 - Un écrivain isolé dans un worktree pose une barrière comme les autres (piste du README de Q3, non simulée).
 - Les fichiers modifiés par un run ne sont pas remis en état à la reprise (comme chez Claude Code).

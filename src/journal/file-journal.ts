@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { appendFile, copyFile, link, mkdir, open, readFile, readdir, stat, truncate, unlink, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { WorkflowError } from '../errors.js';
-import { JOURNAL_BACKUP, JOURNAL_FILE, JOURNAL_FORMAT, parseJournal, type GenerationLine, type JournalLine } from './format.js';
+import { INTERVAL_REPLAY, JOURNAL_BACKUP, JOURNAL_FILE, JOURNAL_FORMAT, parseJournal, type GenerationLine, type JournalLine } from './format.js';
 import { ResumeScheduler, type SchedulerSink } from './scheduler.js';
 import type {
   BarrierCause,
@@ -22,6 +22,8 @@ export interface FileJournalOptions {
   runId: string;
   /** Resume this run: read its journal and reuse what D15 allows. The run keeps its id. */
   resume?: boolean;
+  /** Allow a resume after an unconfirmed stop once the caller has checked its effects. */
+  acknowledgeUnconfirmed?: boolean;
   /**
    * fsync after each batch of lines (default). Turning it off keeps the
    * order of lines but not their durability after a system crash: for tests
@@ -60,6 +62,7 @@ export class FileJournal implements Journal {
   readonly path: string;
   readonly resume: boolean;
   private readonly sync: boolean;
+  private readonly acknowledgeUnconfirmed: boolean;
   private readonly observer: FileJournalObserver | undefined;
   private writer: LineWriter | undefined;
   private scheduler: ResumeScheduler | undefined;
@@ -79,6 +82,7 @@ export class FileJournal implements Journal {
     this.path = join(this.runDir, JOURNAL_FILE);
     this.resume = options.resume ?? false;
     this.sync = options.sync ?? true;
+    this.acknowledgeUnconfirmed = options.acknowledgeUnconfirmed ?? false;
     this.observer = options.observer;
   }
 
@@ -157,7 +161,13 @@ export class FileJournal implements Journal {
     this.state = 'closed';
     this.scheduler?.close();
     try {
-      await this.writer?.append({ type: 'end', status: summary.status, racyScopes: summary.racyScopes } satisfies JournalLine);
+      await this.writer?.append({
+        type: 'end',
+        status: summary.status,
+        racyScopes: summary.racyScopes,
+        ...(summary.unconfirmed === undefined ? {} : { unconfirmed: summary.unconfirmed }),
+        ...(summary.childScripts === undefined ? {} : { childScripts: summary.childScripts }),
+      } satisfies JournalLine);
     } catch (error) {
       throw journalError(error, `cannot close the journal ${this.path}`);
     } finally {
@@ -199,6 +209,12 @@ export class FileJournal implements Journal {
     }
     this.releaseLock = await acquireLock(this.runDir, this.runId);
     const state = parseJournal(await readFile(this.path), this.runId);
+    const previous = state.generations.at(-1);
+    const crashedWriter = previous !== undefined && previous.status === undefined &&
+      state.entries.some((call) => call.generation === previous.generation && call.canWrite && call.outcome === undefined);
+    if (!this.acknowledgeUnconfirmed && (previous?.unconfirmed || crashedWriter)) {
+      throw new WorkflowError('STOP_UNCONFIRMED', `run "${this.runId}" stopped without confirming writer effects; inspect its changes before resuming with --acknowledge-unconfirmed`);
+    }
     // The file is only appended to, except for a truncated last line that
     // a crash left behind; keep the previous state before touching it.
     await copyFile(this.path, join(this.runDir, JOURNAL_BACKUP));
@@ -210,9 +226,26 @@ export class FileJournal implements Journal {
       await this.writer.append(this.header(run));
       return { path: this.path, generation: 0 };
     }
-    const resumed = { fromGeneration: this.generation - 1, entries: state.entries.length };
-    this.scheduler = new ResumeScheduler(state.entries, state.racyScopes, this.sink(), run.probe);
-    await this.writer.append(this.header(run, { generation: resumed.fromGeneration, entries: resumed.entries }));
+    const contextChanged = run.contextKey !== undefined && run.contextKey !== previous?.contextKey;
+    const entries = contextChanged ? [] : state.entries;
+    const discarded = contextChanged ? { reason: 'context-changed' as const, entries: state.entries.length } : undefined;
+    const resumed = { fromGeneration: this.generation - 1, entries: entries.length, ...(discarded === undefined ? {} : { discarded }) };
+    const ranChildren = entries.some((call) => /(?:^|[/.])wf\d+(?:$|[/.])/.test(call.path));
+    let samePlan = run.planKey !== undefined && run.planKey === previous?.planKey &&
+      run.scriptHash === previous.scriptHash && run.contextKey === previous.contextKey &&
+      !previous.unconfirmed;
+    if (samePlan) {
+      // Previous versions only recorded the parent script hash.
+      const scripts = previous?.childScripts;
+      samePlan = scripts === undefined ? !ranChildren :
+        scripts.length === 0 || await run.verifyChildScripts?.(scripts) === true;
+    }
+    this.scheduler = new ResumeScheduler(entries, state.racyScopes, this.sink(), run.probe, samePlan);
+    await this.writer.append(this.header(run, {
+      generation: resumed.fromGeneration,
+      entries: resumed.entries,
+      ...(discarded === undefined ? {} : { discarded }),
+    }));
     return { path: this.path, generation: this.generation, resumed };
   }
 
@@ -224,6 +257,9 @@ export class FileJournal implements Journal {
       generation: this.generation,
       workflow: run.workflow,
       scriptHash: run.scriptHash,
+      replayPolicy: INTERVAL_REPLAY,
+      ...(run.contextKey === undefined ? {} : { contextKey: run.contextKey }),
+      ...(run.planKey === undefined ? {} : { planKey: run.planKey }),
       ...(resumeOf === undefined ? {} : { resumeOf }),
     };
   }

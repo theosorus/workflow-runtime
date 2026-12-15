@@ -38,6 +38,7 @@ Runs a workflow script and prints the run as JSON.
   --journal-dir <dir>    persist the run in <dir>/<runId>/journal.jsonl
   --resume <runId>       resume that run from its journal (needs --journal-dir);
                          saved results are reused where it is safe (D15)
+  --resume-context <id>  non-secret revision of inputs or the harness profile
   --acknowledge-unconfirmed  resume despite an earlier unconfirmed stop`;
 
 const BUILTIN_EXECUTORS: Record<string, () => Executor> = {
@@ -146,6 +147,7 @@ function parse(argv: string[]) {
       'fail-on-agent-error': { type: 'boolean' },
       'journal-dir': { type: 'string' },
       resume: { type: 'string' },
+      'resume-context': { type: 'string' },
       'acknowledge-unconfirmed': { type: 'boolean' },
       help: { type: 'boolean', short: 'h' },
     },
@@ -162,6 +164,7 @@ async function readOptions(values: ReturnType<typeof parse>['values']) {
     if (!directory?.isDirectory()) throw new Error('--cwd must name an existing directory');
   }
   const acknowledgeUnconfirmed = values['acknowledge-unconfirmed'];
+  const resumeContext = values['resume-context'];
   if (acknowledgeUnconfirmed && values.resume === undefined) throw new Error('--acknowledge-unconfirmed needs --resume');
 
   const args = values.args === undefined ? undefined : await readJson(values.args, '--args');
@@ -177,6 +180,7 @@ async function readOptions(values: ReturnType<typeof parse>['values']) {
     ...(cwd === undefined ? {} : { cwd }),
     ...(timeoutMs === undefined ? {} : { timeoutMs }),
     ...(acknowledgeUnconfirmed === undefined ? {} : { acknowledgeUnconfirmed }),
+    ...(resumeContext === undefined ? {} : { resumeContext }),
   };
 }
 

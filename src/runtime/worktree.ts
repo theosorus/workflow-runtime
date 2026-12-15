@@ -27,21 +27,25 @@ export interface Worktree {
 export class WorktreeManager {
   private readonly lock = new Semaphore(1);
 
-  async create(cwd: string): Promise<Worktree> {
+  constructor(private revision?: string) {}
+
+  async create(cwd: string, signal?: AbortSignal): Promise<Worktree> {
     return this.lock.run(async () => {
+      signal?.throwIfAborted();
       let repo: string;
       let inside: string;
+      let head: string;
       try {
-        repo = await git(cwd, ['rev-parse', '--show-toplevel']);
+        repo = await git(cwd, ['rev-parse', '--show-toplevel'], signal);
         inside = relative(await realpath(repo), await realpath(cwd));
+        head = this.revision ??= await git(repo, ['rev-parse', '--verify', 'HEAD'], signal);
       } catch (error) {
         throw new WorkflowError('WORKTREE', `isolation: 'worktree' needs a git repository, and ${cwd} is not in one`, { cause: error });
       }
       const base = await mkdtemp(join(tmpdir(), 'dw-worktree-'));
       const path = join(base, 'wt');
       try {
-        await git(repo, ['worktree', 'add', '--detach', path, 'HEAD']);
-        const head = await git(path, ['rev-parse', 'HEAD']);
+        await git(repo, ['worktree', 'add', '--detach', path, head], signal);
         return { cwd: inside === '' ? path : join(path, inside), path, base, repo, head };
       } catch (error) {
         await git(repo, ['worktree', 'remove', '--force', path]).catch(() => undefined);
@@ -69,9 +73,14 @@ export class WorktreeManager {
   }
 }
 
-function git(cwd: string, args: string[]): Promise<string> {
+/** An optional clean revision identity. Plain folders and unborn repos have no commit. */
+export function gitHead(cwd: string): Promise<string | undefined> {
+  return git(cwd, ['rev-parse', '--verify', 'HEAD']).catch(() => undefined);
+}
+
+function git(cwd: string, args: string[], signal?: AbortSignal): Promise<string> {
   return new Promise((resolve, reject) => {
-    execFile('git', args, { cwd, encoding: 'utf8' }, (error, stdout, stderr) => {
+    execFile('git', args, { cwd, encoding: 'utf8', timeout: 15_000, ...(signal === undefined ? {} : { signal }) }, (error, stdout, stderr) => {
       if (error) {
         reject(new Error(`git ${args.join(' ')}: ${stderr.trim() || error.message}`));
         return;

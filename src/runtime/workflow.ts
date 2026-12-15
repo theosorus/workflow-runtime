@@ -6,6 +6,7 @@ import { Sandbox, type SandboxBridge } from '../vm/sandbox.js';
 import { runAgent } from './agent.js';
 import { openStructured, runParallel, runPipeline } from './combinators.js';
 import type { RunContext, WorkflowInstance } from './context.js';
+import { sha256 } from './hash.js';
 import type { Scope } from './scope.js';
 
 /** The script threw (or returned a rejected promise). */
@@ -158,6 +159,11 @@ async function runChildWorkflow(
     try {
       const script = await resolveWorkflow(run, parent, ref);
       if (run.stopped) throw new WorkflowError('ABORTED', 'run aborted');
+      run.childScripts ??= new Map();
+      if (script.path !== undefined) {
+        const hash = sha256(script.source);
+        run.childScripts.set(JSON.stringify([script.path, hash]), { path: script.path, hash });
+      }
       running = executeWorkflow(run, script, args, childScope, true);
     } finally {
       run.leaveBusy();

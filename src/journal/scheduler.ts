@@ -31,19 +31,20 @@ const CONTENT_FIELDS: readonly (keyof JournalCallContent)[] = [
 ];
 
 /**
- * D15 on resume. Port of the "proposal" rule of
- * research/q3-journal/journal-sim.mjs, the validated version:
+ * D15 on resume, with execution intervals and stable plan fingerprints.
  *
  * - identity: scope path + content hash + occurrence (computed by agent());
- * - a saved result is served only once every saved call that started before
- *   it is decided (served, run again, or declared removed);
+ * - saved results follow their last recorded availability order. A hit
+ *   waits until every saved writer that could have affected it is matched;
  * - a writer that must run (changed, new, unfinished, failed, removed) sets
- *   a barrier at its original position: no saved call at or after it is
- *   served any more. A changed or added writer takes the position of the
- *   call saved at its slot, or the earliest undecided one when the slot
- *   order of its scope depended on timing;
- * - a call guaranteed read-only sets no barrier;
- * - when nothing runs and calls wait, the earliest undecided saved call is
+ *   a barrier at its original position, moved back to include earlier calls
+ *   that could have overlapped the writer. A changed or added writer takes
+ *   the position of the call saved at its slot, or the earliest undecided
+ *   one when the slot order depended on timing;
+ * - an edited or unverifiable plan reruns from the first concurrent write
+ *   window. Earlier results may otherwise rely on writers whose decisions
+ *   cannot be known until those results are delivered;
+ * - when nothing runs and a saved result waits, the call blocking it is
  *   declared removed (with a barrier if it could write).
  *
  * `entries` are the saved calls in effect order: their index is their rank
@@ -51,6 +52,12 @@ const CONTENT_FIELDS: readonly (keyof JournalCallContent)[] = [
  */
 export class ResumeScheduler {
   private readonly decided: boolean[];
+  private readonly matched = new Set<number>();
+  private readonly serviceOrder: number[];
+  private readonly writerRanks: number[];
+  private readonly writerFrontiers: number[];
+  private initialBarrier: number | undefined;
+  private nextResult = 0;
   /** Every rank below it is decided. */
   private firstOpen = 0;
   private barrier = Number.POSITIVE_INFINITY;
@@ -68,6 +75,7 @@ export class ResumeScheduler {
     racyScopes: Iterable<string>,
     private readonly sink: SchedulerSink,
     private readonly probe?: JournalRunProbe,
+    samePlan = false,
   ) {
     entries.forEach((saved, rank) => {
       this.byKey.set(saved.key, rank);
@@ -75,6 +83,30 @@ export class ResumeScheduler {
       this.bySlot.set(saved.slot, rank);
     });
     this.decided = entries.map(() => false);
+    this.serviceOrder = entries.map((_, rank) => rank).sort((left, right) => {
+      const a = entries[left] as StoredCall;
+      const b = entries[right] as StoredCall;
+      return a.replayLine - b.replayLine;
+    });
+    this.writerRanks = entries.flatMap((saved, rank) => saved.canWrite ? [rank] : []);
+    this.writerFrontiers = entries.map((saved, rank) => {
+      // A later writer may already have affected this result before the
+      // result was recorded. Across generations nothing physically overlaps.
+      let frontier = rank;
+      for (const writerRank of this.writerRanks) {
+        if (writerRank <= rank) continue;
+        const writer = entries[writerRank] as StoredCall;
+        if (writer.generation !== saved.generation || writer.startLine >= (saved.resultLine ?? Infinity)) break;
+        frontier = writerRank;
+      }
+      return frontier;
+    });
+    this.initialBarrier = this.writerRanks.find((rank) => {
+      const writer = entries[rank] as StoredCall;
+      if (samePlan && isReusable(writer)) return false;
+      return entries.some((call, index) => index !== rank && call.generation === writer.generation &&
+        call.startLine < (writer.resultLine ?? Infinity) && writer.startLine < (call.resultLine ?? Infinity));
+    });
     this.racy = new Set(racyScopes);
     this.detachIdle = probe?.onIdle(() => this.arm());
   }
@@ -86,24 +118,42 @@ export class ResumeScheduler {
 
   async decide(call: JournalCall): Promise<JournalDecision> {
     if (this.closed) return { kind: 'live' };
+    if (this.initialBarrier !== undefined) {
+      const initial = this.initialBarrier;
+      const source = this.entries[initial] as StoredCall;
+      const reason = source.outcome === undefined ? 'unfinished' : isReusable(source) ? 'overlap' : 'failed';
+      this.initialBarrier = undefined;
+      this.lowerBarrier(initial, { reason, slot: source.slot, label: source.label });
+    }
     const rank = this.byKey.get(call.identity.key);
     const saved = rank === undefined ? undefined : this.entries[rank];
 
     if (rank !== undefined && saved && !this.decided[rank]) {
-      if (isReusable(saved)) return this.serveInOrder(rank, saved, call);
-      // Same identity, so same permissions; canWrite may still differ if the
-      // executor's guarantees changed without a new protocol version.
-      const reason: RerunReason = saved.outcome ? 'failed' : 'unfinished';
+      if (isReusable(saved) && call.canWrite === saved.canWrite) {
+        this.matched.add(rank);
+        this.wake();
+        return this.serveInOrder(rank, saved, call);
+      }
+      // An executor may change its guarantees without changing the content key.
+      const reason: RerunReason = !saved.outcome ? 'unfinished' : isReusable(saved) ? 'changed' : 'failed';
       if (call.canWrite || saved.canWrite) this.lowerBarrier(rank, { reason, slot: call.slot, label: call.label });
       this.markDecided(rank);
-      return { kind: 'live', rerun: { reason, previous: ref(saved) } };
+      return {
+        kind: 'live',
+        rerun: {
+          reason,
+          previous: ref(saved),
+          ...(reason === 'changed' ? { changedFields: ['canWrite'] } : {}),
+          ...uncertain(saved),
+        },
+      };
     }
 
     if (saved) {
       // Its saved call was declared removed before the script reached it:
       // it lands as early as anything still undecided.
       if (call.canWrite || saved.canWrite) this.lowerBarrier(this.earliestOpen(), { reason: 'removed', slot: call.slot, label: call.label });
-      return { kind: 'live', rerun: { reason: 'removed', previous: ref(saved) }, ...previousOf(saved) };
+      return { kind: 'live', rerun: { reason: 'removed', previous: ref(saved), ...uncertain(saved) }, ...previousOf(saved) };
     }
 
     // No saved call has this identity: changed, fed a new input, or new.
@@ -113,11 +163,11 @@ export class ResumeScheduler {
     if (counterpart) {
       const changedFields = diffContent(counterpart.content, call.content);
       const onlyPrompt = changedFields.length === 1 && changedFields[0] === 'prompt';
-      rerun = { reason: call.freshInputs && onlyPrompt ? 'input-changed' : 'changed', previous: ref(counterpart), changedFields };
+      rerun = { reason: call.freshInputs && onlyPrompt ? 'input-changed' : 'changed', previous: ref(counterpart), changedFields, ...uncertain(counterpart) };
     } else {
       rerun = { reason: 'new' };
     }
-    if (call.canWrite) {
+    if (call.canWrite || counterpart?.canWrite) {
       // The new writer lands where its slot stood in the original run, or as
       // early as anything still undecided when that order is not reliable.
       const position = slotRank !== undefined && !this.untrusted(call.path) ? slotRank : this.earliestOpen();
@@ -152,7 +202,10 @@ export class ResumeScheduler {
   private checkQuiescence(): void {
     if (this.closed || this.waiters.length === 0) return;
     if (this.probe?.busy()) return; // re-armed when the run becomes idle
-    const rank = this.earliestOpen();
+    const next = this.nextUndecidedResult();
+    if (next === undefined) return;
+    const rank = this.matched.has(next) ? this.missingWriter(next) : next;
+    if (rank === undefined) return;
     const saved = this.entries[rank];
     if (!saved) return;
     // Nothing can progress: the earliest undecided saved call will never
@@ -163,11 +216,9 @@ export class ResumeScheduler {
   }
 
   /**
-   * A reusable saved result is served once every saved call that started
-   * before it is decided, unless a barrier reaches it first. The check and
-   * the decision happen in the same synchronous step: in the simulation an
-   * `await` separated them, which let a writer issued in between take this
-   * still-undecided rank as its barrier after the result was granted.
+   * A reusable result is served once prior results and possible writers have
+   * been accounted for. Matching a writer need not deliver its result yet:
+   * mutually overlapping calls can finish in their original order.
    */
   private async serveInOrder(rank: number, saved: StoredCall, call: JournalCall): Promise<JournalDecision> {
     for (;;) {
@@ -175,12 +226,12 @@ export class ResumeScheduler {
       if (this.closed) return { kind: 'live' };
       if (rank >= this.barrier) {
         // At or past a barrier, possibly lowered while this call waited.
-        const rerun: RerunInfo = { reason: 'after-writer', previous: ref(saved), ...(this.barrierCause ? { barrier: this.barrierCause } : {}) };
+        const rerun: RerunInfo = { reason: 'after-writer', previous: ref(saved), ...(this.barrierCause ? { barrier: this.barrierCause } : {}), ...uncertain(saved) };
         if (call.canWrite || saved.canWrite) this.lowerBarrier(rank, { reason: 'after-writer', slot: call.slot, label: call.label });
         this.markDecided(rank);
         return { kind: 'live', rerun, ...previousOf(saved) };
       }
-      if (this.earliestOpen() >= rank) {
+      if (this.nextUndecidedResult() === rank && this.missingWriter(rank) === undefined) {
         this.markDecided(rank);
         this.sink.hit(rank, saved, call);
         const outcome = saved.outcome as NonNullable<StoredCall['outcome']>;
@@ -194,10 +245,23 @@ export class ResumeScheduler {
   }
 
   private lowerBarrier(rank: number, cause: BarrierCause): void {
-    if (rank >= this.barrier || rank >= this.entries.length) return;
-    this.barrier = rank;
+    const source = this.entries[rank];
+    if (!source) return;
+    // A writer started before every overlapping result finished. Move the
+    // cutoff back through any earlier writer that would also have to rerun.
+    let affected = rank;
+    let startLine = source.startLine;
+    for (let previous = rank - 1; previous >= 0; previous--) {
+      const saved = this.entries[previous] as StoredCall;
+      if (saved.generation !== source.generation) break;
+      if ((saved.resultLine ?? Infinity) <= startLine) continue;
+      affected = previous;
+      if (saved.canWrite) startLine = saved.startLine;
+    }
+    if (affected >= this.barrier) return;
+    this.barrier = affected;
     this.barrierCause = cause;
-    this.sink.barrier(rank, this.entries[rank] as StoredCall, cause);
+    this.sink.barrier(affected, this.entries[affected] as StoredCall, cause);
     this.wake();
   }
 
@@ -210,6 +274,24 @@ export class ResumeScheduler {
   private earliestOpen(): number {
     while (this.firstOpen < this.decided.length && this.decided[this.firstOpen]) this.firstOpen++;
     return this.firstOpen;
+  }
+
+  private nextUndecidedResult(): number | undefined {
+    while (this.nextResult < this.serviceOrder.length) {
+      const rank = this.serviceOrder[this.nextResult] as number;
+      if (!this.decided[rank]) return rank;
+      this.nextResult++;
+    }
+    return undefined;
+  }
+
+  private missingWriter(rank: number): number | undefined {
+    const frontier = this.writerFrontiers[rank] as number;
+    for (const writer of this.writerRanks) {
+      if (writer > frontier) break;
+      if (!this.matched.has(writer) && !this.decided[writer]) return writer;
+    }
+    return undefined;
   }
 
   private wake(): void {
@@ -235,6 +317,10 @@ export class ResumeScheduler {
 /** Only successful results are reused; failed, skipped and unfinished calls run again. */
 function isReusable(saved: StoredCall): boolean {
   return saved.outcome?.status === 'ok';
+}
+
+function uncertain(saved: StoredCall): { effectsUncertain?: true } {
+  return saved.canWrite && saved.outcome === undefined ? { effectsUncertain: true } : {};
 }
 
 function previousOf(saved: StoredCall): { previous?: { value: unknown } } {

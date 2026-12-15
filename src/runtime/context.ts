@@ -2,10 +2,10 @@ import { cpus } from 'node:os';
 import { AgentCapError, BudgetExceededError, WorkflowError, type ErrorInfo } from '../errors.js';
 import { RunEventEmitter } from '../events/emitter.js';
 import type { HarnessInfo, WorktreeOutcome } from '../events/types.js';
-import type { Authorizer } from '../executor/authorization.js';
+import type { Authorizer, PermissionsConfig } from '../executor/authorization.js';
 import type { ExecutorRegistry } from '../executor/registry.js';
 import { emptyUsage, type Usage } from '../executor/types.js';
-import type { JournalEntryRef, Journal, JournalRunProbe, RerunInfo } from '../journal/types.js';
+import type { JournalEntryRef, Journal, JournalRunProbe, JournalScriptDependency, RerunInfo } from '../journal/types.js';
 import { ScopeTracker, type Scope } from './scope.js';
 import { Semaphore } from './semaphore.js';
 import { WorktreeManager } from './worktree.js';
@@ -76,11 +76,13 @@ export interface RunSettings {
   executors: ExecutorRegistry;
   defaultExecutor?: string;
   authorizer: Authorizer;
+  permissionsConfig?: PermissionsConfig;
   journal: Journal;
   concurrency: number;
   maxAgents: number;
   budget: number | null;
   cwd: string;
+  worktreeRevision?: string;
   workflows: Record<string, WorkflowSource>;
 }
 
@@ -96,7 +98,7 @@ export class RunContext {
   readonly authorizer: Authorizer;
   readonly journal: Journal;
   readonly semaphore: Semaphore;
-  readonly worktrees = new WorktreeManager();
+  readonly worktrees: WorktreeManager;
   readonly scopes = new ScopeTracker();
   readonly maxAgents: number;
   readonly budgetTotal: number | null;
@@ -113,6 +115,7 @@ export class RunContext {
   readonly logs: string[] = [];
   readonly agents: AgentRecord[] = [];
   readonly issues: RunIssue[] = [];
+  childScripts: Map<string, JournalScriptDependency> | undefined;
   readonly racyScopes = new Set<string>();
 
   private readonly controller = new AbortController();
@@ -137,6 +140,7 @@ export class RunContext {
     this.maxAgents = settings.maxAgents;
     this.budgetTotal = settings.budget;
     this.cwd = settings.cwd;
+    this.worktrees = new WorktreeManager(settings.worktreeRevision);
     this.workflows = settings.workflows;
     this.fatal = new Promise<never>((_, reject) => {
       this.rejectFatal = reject;

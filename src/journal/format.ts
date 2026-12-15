@@ -2,7 +2,7 @@ import { readFile } from 'node:fs/promises';
 import { WorkflowError } from '../errors.js';
 import type { RunStatus } from '../events/types.js';
 import type { Usage } from '../executor/types.js';
-import { RERUN_REASONS, type JournalCallContent, type RerunReason } from './types.js';
+import { RERUN_REASONS, type JournalCallContent, type JournalDiscard, type JournalScriptDependency, type RerunReason } from './types.js';
 
 /**
  * On-disk journal, format "dw-journal/1": one JSON object per line, append
@@ -17,6 +17,7 @@ import { RERUN_REASONS, type JournalCallContent, type RerunReason } from './type
 export const JOURNAL_FORMAT = 'dw-journal/1';
 export const JOURNAL_FILE = 'journal.jsonl';
 export const JOURNAL_BACKUP = 'journal.jsonl.bak';
+export const INTERVAL_REPLAY = 'intervals/1';
 
 export interface GenerationLine {
   type: 'generation';
@@ -25,8 +26,12 @@ export interface GenerationLine {
   generation: number;
   workflow: string;
   scriptHash: string;
+  contextKey?: string;
+  planKey?: string;
+  /** Legacy generations carried prior hits even after a later barrier crossed them. */
+  replayPolicy?: typeof INTERVAL_REPLAY;
   /** Resumes only: the generation resumed and the number of calls available for reuse. */
-  resumeOf?: { generation: number; entries: number };
+  resumeOf?: { generation: number; entries: number; discarded?: JournalDiscard };
 }
 
 /** A scope whose call order depended on response times. */
@@ -93,6 +98,8 @@ export interface EndLine {
   type: 'end';
   status: RunStatus;
   racyScopes: string[];
+  unconfirmed?: boolean;
+  childScripts?: JournalScriptDependency[];
 }
 
 export type JournalLine = GenerationLine | RacyLine | StartedLine | ResultLine | HitLine | BarrierLine | RemovedLine | EndLine;
@@ -111,6 +118,11 @@ export interface StoredCall {
   generation: number;
   /** Start order within that generation. */
   seq: number;
+  /** Positions in the append-only file. A missing result leaves the end unconfirmed. */
+  startLine: number;
+  resultLine?: number;
+  /** Most recent delivery of this result, including a cache hit in a later generation. */
+  replayLine: number;
   callId: string;
   key: string;
   path: string;
@@ -129,8 +141,13 @@ export interface JournalGenerationInfo {
   generation: number;
   workflow: string;
   scriptHash: string;
+  contextKey?: string;
+  planKey?: string;
   /** Absent when the generation has no end line (still running, or crashed). */
   status?: RunStatus;
+  unconfirmed?: boolean;
+  childScripts?: JournalScriptDependency[];
+  discarded?: JournalDiscard;
   /** Calls launched live in this generation. */
   started: number;
   /** Saved calls served from the journal in this generation. */
@@ -213,16 +230,17 @@ interface GenerationState {
   previous: StoredCall[];
   started: StoredCall[];
   liveKeys: Set<string>;
-  hits: Set<number>;
+  hits: Map<number, number>;
   removed: Set<number>;
   barrier: number;
+  discardInvalidatedHits: boolean;
 }
 
 /**
- * Replays the generations. For each one, the calls still available after it
- * are: the saved calls it served, then the saved calls it never decided and
- * that sit before its final barrier (and were not run again), then the calls
- * it ran live, in start order.
+ * Replays the generations. Effect order always follows the original start
+ * order, while replayLine tracks the last actual availability of an output.
+ * Legacy generations preserve their previous fold so later recorded ranks
+ * still point at the original entries.
  */
 function fold(lines: { line: JournalLine; number: number }[], expectedRunId: string | undefined): Omit<JournalState, 'validLength' | 'size'> {
   let entries: StoredCall[] = [];
@@ -239,6 +257,15 @@ function fold(lines: { line: JournalLine; number: number }[], expectedRunId: str
       if (line.generation !== generations.length) throw fail(`generation ${line.generation} found where ${generations.length} was expected`);
       runId ??= line.runId;
       if (line.runId !== runId) throw fail(`run id "${line.runId}" differs from "${runId}"`);
+      const contextChanged = generations.length > 0 && line.contextKey !== undefined && line.contextKey !== generations.at(-1)?.contextKey;
+      if (contextChanged && !line.resumeOf?.discarded) throw fail('context changed without discarding its earlier results');
+      if (line.resumeOf?.discarded) {
+        if (!contextChanged || line.resumeOf.discarded.entries !== entries.length || line.resumeOf.entries !== 0) {
+          throw fail('inconsistent context discard');
+        }
+        entries = [];
+        racy.clear();
+      }
       if (line.resumeOf && line.resumeOf.entries !== entries.length) {
         throw fail(`generation ${line.generation} saw ${line.resumeOf.entries} reusable calls, the journal gives ${entries.length}`);
       }
@@ -246,11 +273,18 @@ function fold(lines: { line: JournalLine; number: number }[], expectedRunId: str
         generation: line.generation,
         workflow: line.workflow,
         scriptHash: line.scriptHash,
+        ...(line.contextKey === undefined ? {} : { contextKey: line.contextKey }),
+        ...(line.planKey === undefined ? {} : { planKey: line.planKey }),
+        ...(line.resumeOf?.discarded === undefined ? {} : { discarded: line.resumeOf.discarded }),
         started: 0,
         reused: 0,
       };
       generations.push(info);
-      gen = { info, previous: entries, started: [], liveKeys: new Set(), hits: new Set(), removed: new Set(), barrier: Number.POSITIVE_INFINITY };
+      gen = {
+        info, previous: entries, started: [], liveKeys: new Set(), hits: new Map(), removed: new Set(),
+        barrier: Number.POSITIVE_INFINITY,
+        discardInvalidatedHits: line.replayPolicy === INTERVAL_REPLAY,
+      };
       continue;
     }
     if (!gen) throw fail(`the journal must start with a "generation" line`);
@@ -265,6 +299,8 @@ function fold(lines: { line: JournalLine; number: number }[], expectedRunId: str
         gen.started.push({
           generation: gen.info.generation,
           seq: line.seq,
+          startLine: number,
+          replayLine: number,
           callId: line.callId,
           key: line.key,
           path: line.path,
@@ -283,6 +319,8 @@ function fold(lines: { line: JournalLine; number: number }[], expectedRunId: str
         const call = gen.started[line.seq];
         if (!call || call.key !== line.key) throw fail(`result for a call that did not start (seq ${line.seq})`);
         if (call.outcome) throw fail(`second result for seq ${line.seq}`);
+        call.resultLine = number;
+        call.replayLine = number;
         call.outcome = {
           status: line.status,
           value: line.value,
@@ -298,7 +336,7 @@ function fold(lines: { line: JournalLine; number: number }[], expectedRunId: str
         const saved = gen.previous[line.rank];
         if (!saved || saved.key !== line.key) throw fail(`${line.type} line points at rank ${line.rank}, which is not call ${line.key}`);
         if (line.type === 'hit') {
-          gen.hits.add(line.rank);
+          gen.hits.set(line.rank, number);
           gen.info.reused++;
         } else if (line.type === 'removed') gen.removed.add(line.rank);
         else gen.barrier = Math.min(gen.barrier, line.rank);
@@ -306,6 +344,8 @@ function fold(lines: { line: JournalLine; number: number }[], expectedRunId: str
       }
       case 'end':
         gen.info.status = line.status;
+        if (line.unconfirmed !== undefined) gen.info.unconfirmed = line.unconfirmed;
+        if (line.childScripts !== undefined) gen.info.childScripts = line.childScripts;
         for (const path of line.racyScopes) racy.add(path);
         break;
     }
@@ -318,9 +358,16 @@ function fold(lines: { line: JournalLine; number: number }[], expectedRunId: str
 }
 
 function closeGeneration(gen: GenerationState): StoredCall[] {
-  const carried = gen.previous.filter(
-    (call, rank) => gen.hits.has(rank) || (rank < gen.barrier && !gen.removed.has(rank) && !gen.liveKeys.has(call.key)),
-  );
+  const carried: StoredCall[] = [];
+  for (const [rank, call] of gen.previous.entries()) {
+    const hitLine = gen.hits.get(rank);
+    if (hitLine !== undefined && (rank < gen.barrier || !gen.discardInvalidatedHits)) {
+      carried.push({ ...call, replayLine: hitLine });
+    } else if (rank < gen.barrier && !gen.removed.has(rank) && !gen.liveKeys.has(call.key) &&
+        (!gen.discardInvalidatedHits || gen.info.status !== 'completed')) {
+      carried.push(call);
+    }
+  }
   return [...carried, ...gen.started];
 }
 
@@ -347,9 +394,20 @@ function validateLine(value: unknown): JournalLine {
         workflow: string(o, 'workflow'),
         scriptHash: string(o, 'scriptHash'),
       };
+      if (o['contextKey'] !== undefined) line.contextKey = string(o, 'contextKey');
+      if (o['planKey'] !== undefined) line.planKey = string(o, 'planKey');
+      if (o['replayPolicy'] !== undefined) {
+        if (o['replayPolicy'] !== INTERVAL_REPLAY) throw new Error('unsupported journal replay policy');
+        line.replayPolicy = INTERVAL_REPLAY;
+      }
       if (o['resumeOf'] !== undefined) {
         const r = object(o['resumeOf'], 'resumeOf');
         line.resumeOf = { generation: count(r, 'generation'), entries: count(r, 'entries') };
+        if (r['discarded'] !== undefined) {
+          const discard = object(r['discarded'], 'resumeOf.discarded');
+          if (discard['reason'] !== 'context-changed') throw formatError('invalid context discard reason');
+          line.resumeOf.discarded = { reason: 'context-changed', entries: count(discard, 'entries') };
+        }
       }
       return line;
     }
@@ -419,7 +477,17 @@ function validateLine(value: unknown): JournalLine {
       if (typeof status !== 'string' || !RUN_STATUSES.includes(status)) throw new Error('end.status is invalid');
       const scopes = o['racyScopes'];
       if (!Array.isArray(scopes) || !scopes.every((p) => typeof p === 'string')) throw new Error('end.racyScopes is invalid');
-      return { type: 'end', status: status as RunStatus, racyScopes: scopes as string[] };
+      const unconfirmed = o['unconfirmed'];
+      if (unconfirmed !== undefined && typeof unconfirmed !== 'boolean') throw new Error('end.unconfirmed must be a boolean');
+      const line: EndLine = { type: 'end', status: status as RunStatus, racyScopes: scopes as string[], ...(unconfirmed === undefined ? {} : { unconfirmed }) };
+      if (o['childScripts'] !== undefined) {
+        if (!Array.isArray(o['childScripts'])) throw new Error('end.childScripts must be an array');
+        line.childScripts = o['childScripts'].map((item: unknown) => {
+          const file = object(item, 'end.childScripts item');
+          return { path: string(file, 'path'), hash: string(file, 'hash') };
+        });
+      }
+      return line;
     }
     default:
       throw new Error(`unknown line type ${JSON.stringify(o['type'])}`);

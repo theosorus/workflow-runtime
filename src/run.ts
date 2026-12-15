@@ -1,5 +1,7 @@
 import { randomUUID } from 'node:crypto';
+import { readFile, realpath } from 'node:fs/promises';
 import { resolve } from 'node:path';
+import { serialize } from 'node:v8';
 import { WorkflowError, errorInfo } from './errors.js';
 import type { RunEventListener, RunStatus } from './events/types.js';
 import { createAuthorizer, validatePermissionsConfig, type PermissionsConfig } from './executor/authorization.js';
@@ -7,7 +9,7 @@ import { ExecutorRegistry } from './executor/registry.js';
 import type { Executor, Usage } from './executor/types.js';
 import { FileJournal } from './journal/file-journal.js';
 import { NoReuseJournal } from './journal/no-reuse.js';
-import type { Journal, JournalOpenInfo } from './journal/types.js';
+import type { Journal, JournalOpenInfo, JournalScriptDependency } from './journal/types.js';
 import {
   DEFAULT_MAX_AGENTS,
   RunContext,
@@ -17,9 +19,10 @@ import {
   type RunSettings,
   type WorkflowSource,
 } from './runtime/context.js';
-import { sha256 } from './runtime/hash.js';
+import { canonicalJson, sha256 } from './runtime/hash.js';
 import { Scope } from './runtime/scope.js';
 import { executeWorkflow } from './runtime/workflow.js';
+import { gitHead } from './runtime/worktree.js';
 import { loadScript, loadScriptFile, type LoadedScript } from './script/load.js';
 
 const DEFAULT_RUN_TIMEOUT_MS = 30 * 60 * 1000;
@@ -59,6 +62,8 @@ export interface RunWorkflowOptions {
   resumeFrom?: string;
   /** Allows a resume after inspecting the effects of an unconfirmed stop. */
   acknowledgeUnconfirmed?: boolean;
+  /** Optional non-secret version of the input snapshot or the harness profile for cache invalidation. */
+  resumeContext?: string;
   onEvent?: RunEventListener;
   signal?: AbortSignal;
   /** Maximum script execution time before cancellation is requested. Default: 30 minutes. */
@@ -132,6 +137,9 @@ export async function runWorkflow(options: RunWorkflowOptions): Promise<RunResul
   const timeoutMs = resolveTimeout(options.timeoutMs, DEFAULT_RUN_TIMEOUT_MS, 'timeoutMs');
   const cleanupTimeoutMs = resolveTimeout(options.cleanupTimeoutMs, DEFAULT_CLEANUP_TIMEOUT_MS, 'cleanupTimeoutMs');
   const script = await loadFromOptions(options);
+  const contextKey = await resolveJournalContext(settings, options.resumeContext);
+  const args = toHostArgs(options.args);
+  const planKey = contextKey === undefined ? undefined : fingerprintPlan(settings, args);
   const run = new RunContext(settings);
   if (options.onEvent) run.events.on(options.onEvent);
 
@@ -142,6 +150,9 @@ export async function runWorkflow(options: RunWorkflowOptions): Promise<RunResul
     workflow: script.meta.name,
     scriptHash: sha256(script.source),
     probe: run.probe,
+    ...(contextKey === undefined ? {} : { contextKey }),
+    ...(planKey === undefined ? {} : { planKey }),
+    verifyChildScripts,
   });
 
   const startedAt = Date.now();
@@ -163,7 +174,7 @@ export async function runWorkflow(options: RunWorkflowOptions): Promise<RunResul
   const signal = options.signal ? AbortSignal.any([options.signal, deadline.signal]) : deadline.signal;
   try {
     const result = await untilAborted(
-      () => Promise.race([executeWorkflow(run, script, toHostArgs(options.args), new Scope(''), false), run.fatal]),
+      () => Promise.race([executeWorkflow(run, script, args, new Scope(''), false), run.fatal]),
       signal,
       () => {
         abortedByCaller = signal.reason !== timeoutError;
@@ -195,6 +206,7 @@ export async function runWorkflow(options: RunWorkflowOptions): Promise<RunResul
       status: outcome.status,
       racyScopes: [...run.racyScopes],
       ...(run.unconfirmedEffects ? { unconfirmed: true } : {}),
+      ...(run.childScripts === undefined ? {} : { childScripts: [...run.childScripts.values()] }),
     });
   } catch (error) {
     if (outcome.status === 'completed') outcome = { status: 'failed', cause: error };
@@ -247,11 +259,13 @@ function resolveSettings(options: RunWorkflowOptions): RunSettings {
   if (workflows === null || typeof workflows !== 'object') throw invalid('workflows must be an object');
 
   const { runId, journal } = resolveJournal(options);
+  const permissionsConfig = options.permissionsConfig === undefined ? undefined : validatePermissionsConfig(options.permissionsConfig);
   return {
     runId,
     executors,
     ...(defaultExecutor === undefined ? {} : { defaultExecutor }),
-    authorizer: createAuthorizer(options.permissionsConfig === undefined ? undefined : validatePermissionsConfig(options.permissionsConfig)),
+    authorizer: createAuthorizer(permissionsConfig),
+    ...(permissionsConfig === undefined ? {} : { permissionsConfig }),
     journal,
     concurrency,
     maxAgents,
@@ -259,6 +273,48 @@ function resolveSettings(options: RunWorkflowOptions): RunSettings {
     cwd: resolve(options.cwd ?? process.cwd()),
     workflows,
   };
+}
+
+async function resolveJournalContext(settings: RunSettings, profile: string | undefined): Promise<string | undefined> {
+  if (profile !== undefined && (typeof profile !== 'string' || profile.length === 0)) {
+    throw new WorkflowError('INVALID_RUN_OPTIONS', 'resumeContext must be a non-empty string');
+  }
+  if (!(settings.journal instanceof FileJournal)) return undefined;
+  settings.cwd = await realpath(settings.cwd).catch(() => settings.cwd);
+  const revision = await gitHead(settings.cwd);
+  if (revision !== undefined) settings.worktreeRevision = revision;
+  return sha256(canonicalJson({
+    cwd: settings.cwd, revision, profile, permissionsConfig: settings.permissionsConfig,
+  }));
+}
+
+function fingerprintPlan(settings: RunSettings, args: unknown): string | undefined {
+  try {
+    return sha256(serialize({
+      args,
+      budget: settings.budget,
+      concurrency: settings.concurrency,
+      maxAgents: settings.maxAgents,
+      defaultExecutor: settings.defaultExecutor,
+      workflows: settings.workflows,
+      engine: process.versions.v8,
+    }).toString('base64'));
+  } catch {
+    // If the inputs cannot be compared reliably, the journal takes the conservative path.
+    return undefined;
+  }
+}
+
+async function verifyChildScripts(scripts: readonly JournalScriptDependency[]): Promise<boolean> {
+  const signal = AbortSignal.timeout(4000);
+  try {
+    for (const { path, hash } of scripts) {
+      if (sha256(await readFile(path, { encoding: 'utf8', signal })) !== hash) return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 /**

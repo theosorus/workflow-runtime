@@ -5,7 +5,7 @@ import type { RunEvent } from '../../src/events/types.js';
 import { FakeExecutor, type FakeExecutorOptions } from '../../src/executor/fake.js';
 import { FileJournal } from '../../src/journal/file-journal.js';
 import { readJournal } from '../../src/journal/format.js';
-import type { RerunInfo } from '../../src/journal/types.js';
+import type { JournalRunInfo, RerunInfo } from '../../src/journal/types.js';
 import { RunFailedError, runWorkflow, type RunResult, type RunWorkflowOptions } from '../../src/run.js';
 import { eventsOf, script, withTempDir } from '../helpers.js';
 import { SHAPES, shapeScript, simExecutor } from './sim.js';
@@ -224,9 +224,89 @@ describe('journal file', () => {
       expect((await pass(dir, body, { resumeFrom: runId })).result).toBe('R:work');
     });
   });
+
+  it('records an unconfirmed stop and requires acknowledgement to resume', async () => {
+    await withTempDir(async (dir) => {
+      const runId = 'wf_stop_confirmation';
+      const run = { workflow: 'test', runId, scriptHash: 'hash', probe: { busy: () => false, onIdle: () => () => {} } };
+      const journal = new FileJournal({ dir, runId });
+      const opened = await journal.open(run);
+      await journal.end({ runId, status: 'aborted', racyScopes: [], unconfirmed: true });
+      expect((await readJournal(opened.path)).generations[0]?.unconfirmed).toBe(true);
+      await expect(new FileJournal({ dir, runId, resume: true }).open(run)).rejects.toMatchObject({ code: 'STOP_UNCONFIRMED' });
+      const acknowledged = new FileJournal({ dir, runId, resume: true, acknowledgeUnconfirmed: true });
+      expect((await acknowledged.open(run)).generation).toBe(1);
+      await acknowledged.end({ runId, status: 'completed', racyScopes: [] });
+      expect((await readJournal(opened.path)).generations.map((generation) => generation.unconfirmed)).toEqual([true, undefined]);
+    });
+  });
 });
 
 describe('resume (D15)', () => {
+  it('never carries results across an execution context change, including a legacy run with no context key', async () => {
+    await withTempDir(async (dir) => {
+      const runId = 'wf_context';
+      const run = (resume: boolean, contextKey?: string) => {
+        const executor = echo();
+        const journal = new FileJournal({ dir, runId, resume });
+        const open = journal.open.bind(journal);
+        journal.open = ({ contextKey: _ignored, ...info }: JournalRunInfo) =>
+          open({ ...info, ...(contextKey === undefined ? {} : { contextKey }) });
+        return runWorkflow({ script: script(`return await agent('read', ${RO})`), executors: [executor], journal });
+      };
+      await run(false);
+      const migrated = await run(true, 'workspace-a');
+      expect(migrated.agents[0]?.status).toBe('ok');
+      expect(migrated.journal?.resumed).toEqual({ fromGeneration: 0, entries: 0, discarded: { reason: 'context-changed', entries: 1 } });
+      expect((await run(true, 'workspace-a')).agents[0]?.status).toBe('cached');
+      expect((await run(true, 'workspace-b')).agents[0]?.status).toBe('ok');
+      expect((await run(true, 'workspace-b')).agents[0]?.status).toBe('cached');
+      const state = await readJournal(join(dir, runId, 'journal.jsonl'));
+      expect(state.generations.map((generation) => generation.contextKey)).toEqual([undefined, 'workspace-a', 'workspace-a', 'workspace-b', 'workspace-b']);
+      expect(state.entries.map((call) => call.generation)).toEqual([3]);
+    });
+  });
+
+  it('reruns a reader that overlapped a changed writer, even if the reader started first', async () => {
+    await withTempDir(async (dir) => {
+      const runId = 'wf_overlapping';
+      const body = `return await parallel([
+        () => agent('read', ${RO}),
+        () => agent('write ' + args.value),
+      ])`;
+      const executor = () => {
+        let written = '';
+        let release!: () => void;
+        const ready = new Promise<void>((resolve) => { release = resolve; });
+        return new FakeExecutor({
+          async respond({ prompt }) {
+            if (prompt === 'read') await ready;
+            else {
+              written = prompt.slice('write '.length);
+              release();
+            }
+            return { text: written };
+          },
+        });
+      };
+      const run = (value: string, resume = false) => pass(dir, body, {
+        args: { value }, executor: executor(), runId, concurrency: 2, ...(resume ? { resumeFrom: runId } : {}),
+      });
+      expect((await run('old')).result).toEqual(['old', 'old']);
+      const original = await readJournal(join(dir, runId, 'journal.jsonl'));
+      expect(original.entries.map((entry) => entry.label)).toEqual(['read', 'write old']);
+      expect(original.entries[0]?.resultLine).toBeGreaterThan(original.entries[1]?.startLine ?? Infinity);
+      expect(cachedLabels((await run('old', true)).events)).toHaveLength(2);
+
+      const changed = await run('new', true);
+      expect(changed.result).toEqual(['new', 'new']);
+      expect(reruns(changed.events)['read']).toMatchObject({ reason: 'after-writer', barrier: { reason: 'overlap', label: 'write old' } });
+      const replayed = await run('new', true);
+      expect(replayed.result).toEqual(['new', 'new']);
+      expect(replayed.executor.prompts).toEqual([]);
+    });
+  });
+
   it('serves an identical resume from the journal, keeps the run id and adds a generation', async () => {
     await withTempDir(async (dir) => {
       const body = `const plan = await agent('plan', ${RO})\nconst done = await agent('apply ' + plan)\nreturn { done, spent: budget.spent() }`;
@@ -381,10 +461,12 @@ describe('resume (D15)', () => {
       const torn = `${kept.join('\n')}\n{"type":"result","seq":1,"key":"`;
       await writeFile(file, torn);
 
-      const second = await pass(dir, body, { resumeFrom: 'wf_cut' });
+      await expect(pass(dir, body, { resumeFrom: 'wf_cut' })).rejects.toMatchObject({ code: 'STOP_UNCONFIRMED' });
+      expect(await readFile(file, 'utf8')).toBe(torn);
+      const second = await pass(dir, body, { resumeFrom: 'wf_cut', acknowledgeUnconfirmed: true });
       expect(second.result).toBe('R:two R:one');
       expect(cachedLabels(second.events)).toEqual(['one']);
-      expect(reruns(second.events)['two R:one']).toMatchObject({ reason: 'unfinished' });
+      expect(reruns(second.events)['two R:one']).toMatchObject({ reason: 'unfinished', effectsUncertain: true });
       expect(await readFile(`${file}.bak`, 'utf8')).toBe(torn);
       const after = await readFile(file, 'utf8');
       expect(after.startsWith(`${kept.join('\n')}\n{"type":"generation"`)).toBe(true);
@@ -470,6 +552,11 @@ describe('resume (D15)', () => {
       expect(second.result).toEqual(first.result);
       expect(executor.calls).toHaveLength(0);
       expect(second.agents.map((a) => a.slot)).toEqual(first.agents.map((a) => a.slot));
+
+      await writeFile(join(dir, 'child.js'), script(`return await pipeline(args.items, (x) => agent('check changed ' + x, ${RO}), (r) => agent('fix ' + r))`));
+      const third = await run({ resumeFrom: 'wf_child' });
+      expect(third.result).not.toEqual(first.result);
+      expect(third.agents.map((agent) => agent.status)).toEqual(['ok', 'ok', 'ok', 'ok', 'ok']);
     });
   });
 

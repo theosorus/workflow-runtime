@@ -26,6 +26,8 @@ node dist/cli.js run mon-workflow.js --executor opencode \
 
 Avec `--journal-dir`, le run est enregistré dans `<dossier>/<runId>/journal.jsonl`. `--resume <runId>` relance le script sous le même identifiant et applique les règles d’invalidation D15. Pour une reprise à l’identique, réutilise les mêmes options de harnais et de modèle. [Journal et reprise](docs/architecture.md#journal-et-reprise)
 
+La reprise compare le dossier canonique et sa révision Git. Utilise `--resume-context <id>` pour versionner un profil de harnais ou un ensemble d’entrées qui change sans nouveau commit Git. Après un arrêt non confirmé, inspecte les effets du run avant d’utiliser `--acknowledge-unconfirmed`.
+
 ### Suivre un run et l’intégrer dans une application
 
 ```sh

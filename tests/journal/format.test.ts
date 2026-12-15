@@ -1,6 +1,6 @@
 import type { FileHandle } from 'node:fs/promises';
 import { describe, expect, it } from 'vitest';
-import { JOURNAL_FORMAT, parseJournal } from '../../src/journal/format.js';
+import { INTERVAL_REPLAY, JOURNAL_FORMAT, parseJournal } from '../../src/journal/format.js';
 import { LineWriter } from '../../src/journal/writer.js';
 
 const usage = { input: 1, output: 2, cacheRead: 0, cacheWrite: 0 };
@@ -113,6 +113,29 @@ describe('parseJournal', () => {
     expect(state.racyScopes).toEqual(['']);
     // A decision line must point at the call it names.
     expect(() => parseJournal(text.replace('"rank":1,"key":"k1"', '"rank":2,"key":"k1"'))).toThrow(/rank 2/);
+  });
+
+  it('preserves old rank references and discards superseded hits under the interval policy', () => {
+    const initial = jsonl(header(0), started(0, 'old'), result(0, 'old'));
+    const decisions = jsonl(
+      { type: 'hit', rank: 0, key: 'old', callId: 'a0' },
+      { type: 'barrier', rank: 0, key: 'old', reason: 'changed', slot: 'a1', label: 'write' },
+      started(0, 'current'),
+      result(0, 'current'),
+      { type: 'end', status: 'completed', racyScopes: [] },
+    );
+    const legacy = `${initial}${jsonl(header(1, { generation: 0, entries: 1 }))}${decisions}`;
+    expect(parseJournal(legacy + jsonl(header(2, { generation: 1, entries: 2 }))).entries.map((entry) => entry.key))
+      .toEqual(['old', 'current']);
+    const current = `${initial}${jsonl({ ...header(1, { generation: 0, entries: 1 }), replayPolicy: INTERVAL_REPLAY })}${decisions}`;
+    expect(parseJournal(current + jsonl(header(2, { generation: 1, entries: 1 }))).entries.map((entry) => entry.key))
+      .toEqual(['current']);
+  });
+
+  it('rejects a context change without an explicit discard', () => {
+    const prior = { ...header(0), contextKey: 'workspace-a' };
+    const resume = { ...header(1, { generation: 0, entries: 1 }), contextKey: 'workspace-b' };
+    expect(() => parseJournal(jsonl(prior, started(0, 'old'), result(0, 'old'), resume))).toThrow(/context changed/);
   });
 });
 

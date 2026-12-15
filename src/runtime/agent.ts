@@ -316,7 +316,7 @@ async function runInSlot(call: PreparedCall, usage: Usage, progress: Progress): 
     // The call may have waited for a slot while other agents spent the budget.
     run.checkBudget();
     if (options.isolation === 'worktree') {
-      worktree = await run.worktrees.create(run.cwd);
+      worktree = await run.worktrees.create(run.cwd, run.signal);
       call.record.worktree = { path: worktree.path, kept: true };
     }
     if (run.signal.aborted) return abortedResult();
