@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { WorkflowError } from '../../src/errors.js';
 import { FakeExecutor } from '../../src/executor/fake.js';
 import { runWorkflow } from '../../src/run.js';
-import { run, script } from '../helpers.js';
+import { run, script, withTempDir } from '../helpers.js';
 
 describe('budget', () => {
   it('has total null and remaining() Infinity without a budget', async () => {
@@ -45,10 +45,53 @@ describe('budget', () => {
     expect(result.logs).toEqual(['parallel: 1 slot dropped, token budget exceeded']);
   });
 
-  it('rejects a whole parallel() started once the budget is spent', async () => {
+  it('can continue orchestration after the budget is spent', async () => {
     const executor = new FakeExecutor({ usage: { output: 10 } });
-    const result = await run("await agent('first')\ntry { await parallel([() => agent('a')]) } catch (e) { return e.name }", { executor, budget: 10 });
-    expect(result.result).toBe('WorkflowBudgetExceededError');
+    const result = await run("await agent('first'); return parallel([() => agent('a'), () => 'local'])", { executor, budget: 10 });
+    expect(result.result).toEqual([null, 'local']);
+    expect(executor.prompts).toEqual(['first']);
+  });
+
+  it('admits each paid structured-output retry separately', async () => {
+    const executor = new FakeExecutor({
+      capabilities: { structuredOutput: 'none' },
+      respond: () => ({ text: 'invalid answer', usage: { output: 7 } }),
+    });
+    const result = await run(
+      "try { await agent('a', { schema: { type: 'object' } }) } catch (error) { return error.code }",
+      { executor, budget: 1 },
+    );
+    expect(result.result).toBe('BUDGET_EXCEEDED');
+    expect(result.usage.output).toBe(7);
+    expect(executor.calls).toHaveLength(1);
+  });
+
+  it('replays script-visible usage without spending it again', async () => {
+    await withTempDir(async (journalDir) => {
+      const executor = new FakeExecutor({ usage: { output: 3 } });
+      const options = {
+        script: script("await agent('first'); return budget.remaining() > 0 ? await agent('extra') : budget.spent()"),
+        journalDir, budget: 3, executors: [executor],
+      };
+      const first = await runWorkflow(options);
+      const resumed = await runWorkflow({ ...options, resumeFrom: first.runId });
+      expect([first.result, resumed.result]).toEqual([3, 3]);
+      expect(resumed.usage.output).toBe(0);
+      expect(executor.prompts).toEqual(['first']);
+    });
+  });
+
+  it('serves an unchanged cached reader after a paid call spends the new budget', async () => {
+    await withTempDir(async (journalDir) => {
+      const executor = new FakeExecutor({ usage: { output: 1 } });
+      const reader = "{ dw: { permissions: { mode: 'read-only' } } }";
+      const body = (first: string, last: string) => script(`await agent('${first}', ${reader}); return parallel([() => agent('cached', ${reader}), () => agent('${last}', ${reader})])`);
+      const first = await runWorkflow({ script: body('first', 'old'), journalDir, executors: [executor] });
+      const resumed = await runWorkflow({ script: body('changed', 'new'), journalDir, resumeFrom: first.runId, executors: [executor], budget: 1 });
+      expect(resumed.result).toEqual(['fake: cached', null]);
+      expect(resumed.agents.map((agent) => agent.status)).toEqual(['ok', 'cached', 'error']);
+      expect(resumed.usage.output).toBe(1);
+    });
   });
 
   it('turns items over budget into null in pipeline(), with a log line', async () => {

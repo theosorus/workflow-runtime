@@ -106,7 +106,6 @@ export async function runAgent(
   const writer = !plan.readOnly;
 
   run.checkAgentCap();
-  run.checkBudget();
   run.agentCount++;
   const seq = run.callSeq++;
   const callId = `a${seq}`;
@@ -178,6 +177,7 @@ export async function runAgent(
   }
   if (decision.kind === 'hit') {
     const { value, source, usage } = decision.outcome;
+    run.replayUsage(usage);
     record.status = 'cached';
     if (source) record.source = source;
     run.events.emit({
@@ -375,6 +375,7 @@ async function attemptLoop(call: PreparedCall, cwd: string, usage: Usage, progre
   let failures = 0;
 
   for (let attempt = 1; ; attempt++) {
+    if (attempt > 1) run.checkBudget();
     progress.attempts = attempt;
     const request: AgentRequest = {
       prompt,

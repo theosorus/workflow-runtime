@@ -235,8 +235,8 @@ describe('resume (D15)', () => {
       const second = await pass(dir, body, { resumeFrom: 'wf_same' });
       expect(second.runId).toBe('wf_same');
       expect(second.executor.calls).toHaveLength(0);
-      // Cached results cost nothing (as in Claude Code).
-      expect(second.result).toEqual({ done: 'R:apply R:plan', spent: 0 });
+      // The script sees the original usage while the new execution spends nothing.
+      expect(second.result).toEqual({ done: 'R:apply R:plan', spent: 10 });
       expect(second.usage.output).toBe(0);
       expect(second.agents.map((a) => a.status)).toEqual(['cached', 'cached']);
       expect(second.journal).toMatchObject({ generation: 1, resumed: { fromGeneration: 0, entries: 2 } });

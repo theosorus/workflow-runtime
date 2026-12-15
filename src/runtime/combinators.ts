@@ -10,7 +10,7 @@ const BUDGET_ERROR_NAME = 'WorkflowBudgetExceededError';
  * ("par0[i]"); a thunk that throws becomes null at its position, with a log
  * line, and the call itself never rejects for one element.
  *
- * Order of checks (Claude Code): array, item cap, empty, caps and budget,
+ * Order of checks: array, item cap, empty, agent cap,
  * function type. Everything before the first await runs synchronously, so
  * scope ids follow call order.
  */
@@ -21,7 +21,6 @@ export async function runParallel(run: RunContext, sandbox: Sandbox, scope: Scop
   const list = snapshot(thunks);
   if (list.length === 0) return [];
   run.checkAgentCap();
-  run.checkBudget();
   for (const thunk of list) {
     if (typeof thunk !== 'function') {
       throw new WorkflowError('INVALID_ARGUMENT', 'parallel() expects an array of functions, not promises. Wrap each call: () => agent(...)', {
@@ -56,7 +55,6 @@ export async function runPipeline(run: RunContext, sandbox: Sandbox, scope: Scop
   const stageList = snapshot(stages);
   if (list.length === 0) return [];
   run.checkAgentCap();
-  run.checkBudget();
   for (const stage of stageList) {
     if (typeof stage !== 'function') {
       throw new WorkflowError('INVALID_ARGUMENT', 'pipeline() stages must be functions: pipeline(items, item => ..., result => ...)', {

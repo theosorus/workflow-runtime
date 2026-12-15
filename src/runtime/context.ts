@@ -101,6 +101,7 @@ export class RunContext {
   /** Number of live agent calls finished so far: the "time" of the racy rule. */
   epoch = 0;
   readonly usage: Usage = emptyUsage();
+  private reusedOutput = 0;
   readonly logs: string[] = [];
   readonly agents: AgentRecord[] = [];
   readonly racyScopes = new Set<string>();
@@ -222,15 +223,20 @@ export class RunContext {
     if (this.agentCount >= this.maxAgents) throw new AgentCapError(this.maxAgents);
   }
 
-  /** Hard ceiling, checked when an agent is launched (output tokens). */
+  /** Admission threshold for new attempts, based on output spent in this execution. */
   checkBudget(): void {
     if (this.budgetTotal === null) return;
-    const spent = this.budgetSpent();
+    const spent = this.usage.output;
     if (spent >= this.budgetTotal) throw new BudgetExceededError(spent, this.budgetTotal);
   }
 
+  replayUsage(usage: Usage | undefined): void {
+    if (usage && Number.isFinite(usage.output)) this.reusedOutput += usage.output;
+  }
+
+  /** Script-visible history includes reused results to replay the same budget decisions. */
   budgetSpent(): number {
-    return this.usage.output;
+    return this.usage.output + this.reusedOutput;
   }
 
   budgetRemaining(): number {

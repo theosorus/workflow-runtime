@@ -168,7 +168,7 @@ Décision prise pour cette étape (réversible, à confirmer) : **la reprise gar
 
 Pour la génération suivante, les générations se replient en une liste d'appels réutilisables, dans l'ordre chronologique réel : d'abord les appels enregistrés que la génération a servis ou n'a pas tranchés (s'ils sont avant sa barrière), dans leur ordre d'origine, puis les appels qu'elle a lancés, dans leur ordre de démarrage. Les appels invalidés par une barrière, relancés ou déclarés retirés en sortent. Un résultat servi a été calculé dans une génération antérieure, donc avant tout ce que la génération suivante a lancé : c'est la chronologie des effets de bord, celle dont D15 a besoin.
 
-Budget et usage : un résultat servi depuis le journal ne coûte rien (`budget.spent()`, `usage` du run), comme chez Claude Code ("0 token"). Le coût d'origine est dans l'événement `agent.cached` (`originalUsage`).
+Le résultat en cache compte à son usage d’origine dans `budget.spent()` et `budget.remaining()`, pour que le script retrouve son état logique après un appel. Seuls les jetons dépensés pendant l’exécution courante entrent dans `RunResult.usage` et dans le seuil d’admission des nouvelles tentatives. Le détail d’origine est dans `agent.cached.originalUsage`.
 
 ### La règle D15 (`scheduler.ts`)
 
@@ -222,7 +222,7 @@ Avec 2 agents concurrents (l'ordre de démarrage diffère alors de l'ordre d'ém
 - Un appel émis mais jamais lancé (en attente de place au moment de l'arrêt) n'a pas de ligne : à la reprise il est "nouveau" et, s'il peut écrire, pose sa barrière au plus tôt. En pratique il est émis après que les résultats en cache ont été servis, donc sans effet, mais ce n'est pas garanti.
 - Un écrivain isolé dans un worktree pose une barrière comme les autres (piste du README de Q3, non simulée).
 - Les fichiers modifiés par un run ne sont pas remis en état à la reprise (comme chez Claude Code).
-- Un script dont le contrôle dépend de `budget.spent()` peut suivre un autre chemin à la reprise, puisque les résultats servis ne coûtent rien.
+- Un script qui consulte le budget pendant des appels concurrents peut voir des mesures intermédiaires différentes, selon l’ordre d’arrivée de l’usage en direct.
 
 ## Événements
 
