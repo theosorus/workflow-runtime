@@ -143,6 +143,7 @@ export class FakeOpenCode implements OpenCodeApi {
   readonly aborts: string[] = [];
   readonly rejectedPermissions: Parameters<OpenCodeApi['rejectPermission']>[0][] = [];
   readonly rejectedQuestions: string[] = [];
+  pendingRequests?: NonNullable<OpenCodeApi['pendingRequests']>;
   agentList: Agent[] = DEFAULT_AGENTS;
   defaultAgentName: string | undefined;
   variants: Record<string, string[]> = { 'deepseek/deepseek-flash': ['low', 'high', 'max'] };
@@ -245,7 +246,7 @@ export class FakeOpenCode implements OpenCodeApi {
     return [...this.sessions.values()].filter((s) => s.parentID === input.sessionID).map((s) => ({ id: s.id }) as Session);
   }
 
-  async status(input: { directory: string }): Promise<Record<string, SessionStatus>> {
+  async status(input: { directory: string }, _signal?: AbortSignal): Promise<Record<string, SessionStatus>> {
     const out: Record<string, SessionStatus> = {};
     for (const session of this.sessions.values()) {
       if (session.directory === input.directory && session.busy) out[session.id] = { type: 'busy' };

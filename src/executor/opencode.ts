@@ -7,10 +7,19 @@
  * server, in the agent's working directory, with its own permission rules.
  */
 
-import type { Agent, AssistantMessage, GlobalEvent, Part, PermissionRule } from '@opencode-ai/sdk/v2';
+import { setTimeout as sleep } from 'node:timers/promises';
+import type { Agent, AssistantMessage, GlobalEvent, Part, PermissionRule } from '@opencode-ai/sdk/v2/client';
 import { WorkflowError, errorInfo } from '../errors.js';
 import { MAX_STRUCTURED_OUTPUT_FAILURES } from '../runtime/schema.js';
-import { connectOpenCode, type ConnectOptions, type OpenCodeApi, type OpenCodeConnection, type OpenCodeMessage } from './opencode-api.js';
+import {
+  connectOpenCode,
+  openCodeHttpStatus,
+  type ConnectOptions,
+  type OpenCodeApi,
+  type OpenCodeConnection,
+  type OpenCodeMessage,
+  type OpenCodePendingRequest,
+} from './opencode-api.js';
 import type { PermissionGap } from './permissions.js';
 import { allowList, denyList, isReadOnlyTool, READ_ONLY_TOOLS, resolveTool, type AbstractTool } from './tools.js';
 import {
@@ -35,6 +44,10 @@ export interface OpenCodeExecutorOptions extends ConnectOptions {
   agent?: string;
   /** Interval of the completion check that backs up the event stream. Default 1000 ms. */
   pollMs?: number;
+  /** Deadline for each query to the OpenCode server. Default 10 s. */
+  requestTimeoutMs?: number;
+  /** Total time to confirm a submitted session has stopped. Default 5 s. */
+  stopTimeoutMs?: number;
   /** Replaces the connection to OpenCode (tests). */
   connect?: () => Promise<OpenCodeConnection>;
 }
@@ -42,8 +55,8 @@ export interface OpenCodeExecutorOptions extends ConnectOptions {
 export const OPENCODE_CAPABILITIES: ExecutorCapabilities = {
   // format json_schema: OpenCode makes the model call a StructuredOutput tool and retries.
   structuredOutput: 'native',
-  // Session rules '*' deny then read-only tools allow: OpenCode removes the other tools.
-  enforceReadOnly: true,
+  // Session rules restrict model tools. Inherited plugins run in the server.
+  enforceReadOnly: false,
   toolLists: true,
   // message.updated events carry the tokens of each assistant message.
   streamingUsage: true,
@@ -93,6 +106,7 @@ export interface OpenCodePermissionPlan {
   grant: string[];
   deny: string[];
   gaps: PermissionGap[];
+  /** The tool rules restrict the model to readers. Plugins are outside these rules. */
   readOnly: boolean;
 }
 
@@ -220,7 +234,7 @@ export function parseOpenCodeModel(model: string): { providerID: string; modelID
 
 export class OpenCodeExecutor implements Executor {
   readonly id: string;
-  readonly protocolVersion = '1';
+  readonly protocolVersion = '2';
   readonly capabilities: ExecutorCapabilities = OPENCODE_CAPABILITIES;
   private readonly options: OpenCodeExecutorOptions;
   private hubPromise: Promise<OpenCodeHub> | undefined;
@@ -235,15 +249,22 @@ export class OpenCodeExecutor implements Executor {
       throw new WorkflowError('CAPABILITY', `executor "${this.id}" expects model as "provider/model", got "${input.model}"`);
     }
     const plan = translateOpenCodePermissions(input.permissions);
-    return { gaps: plan.gaps, readOnly: plan.readOnly };
+    if (plan.readOnly) {
+      plan.gaps.push({
+        kind: 'read-only',
+        message: 'OpenCode restricts agent tools, but inherited plugins may write; the journal treats this agent as a writer',
+      });
+    }
+    return { gaps: plan.gaps, readOnly: false };
   }
 
   async run(request: AgentRequest, ctx: ExecutorContext): Promise<AgentResult> {
     if (request.signal.aborted) return { status: 'error', error: { code: 'ABORTED', message: 'aborted' } };
     let hub: OpenCodeHub;
     try {
-      hub = await this.hub();
+      hub = await deadline(() => this.hub(), this.options.startTimeoutMs ?? 25_000, request.signal);
     } catch (error) {
+      if (request.signal.aborted) return cancelled();
       return { status: 'error', error: { code: 'HARNESS', message: `cannot reach OpenCode: ${errorInfo(error).message}` } };
     }
     return hub.run(request, ctx, this.options.agent);
@@ -254,17 +275,14 @@ export class OpenCodeExecutor implements Executor {
     const pending = this.hubPromise;
     this.hubPromise = undefined;
     if (!pending) return;
-    try {
-      await (await pending).close();
-    } catch {
-      // the server never started
-    }
+    const closing = pending.then((hub) => hub.close());
+    await deadline(() => closing, this.options.startTimeoutMs ?? 25_000).catch(() => undefined);
   }
 
   private hub(): Promise<OpenCodeHub> {
     if (!this.hubPromise) {
       const connect = this.options.connect ?? (() => connectOpenCode(this.options));
-      const created = connect().then((connection) => OpenCodeHub.start(connection, this.options.pollMs ?? 1000));
+      const created = connect().then((connection) => OpenCodeHub.start(connection, this.options));
       created.catch(() => {
         if (this.hubPromise === created) this.hubPromise = undefined;
       });
@@ -278,55 +296,60 @@ export class OpenCodeExecutor implements Executor {
 class OpenCodeHub {
   private readonly watchers = new Map<string, SessionWatcher>();
   private readonly stop = new AbortController();
-  private readonly agentLists = new Map<string, Promise<Agent[]>>();
-  private readonly defaultAgents = new Map<string, Promise<string | undefined>>();
-  private readonly variantLists = new Map<string, Promise<Map<string, string[]>>>();
+  private readonly agentLists = new Map<string, CacheEntry<Agent[]>>();
+  private readonly defaultAgents = new Map<string, CacheEntry<string | undefined>>();
+  private readonly variantLists = new Map<string, CacheEntry<Map<string, string[]>>>();
   private loop: Promise<void> = Promise.resolve();
 
   private constructor(
     private readonly connection: OpenCodeConnection,
     readonly pollMs: number,
+    private readonly requestTimeoutMs: number,
+    readonly stopTimeoutMs: number,
   ) {}
 
   get api(): OpenCodeApi {
     return this.connection.api;
   }
 
-  static async start(connection: OpenCodeConnection, pollMs: number): Promise<OpenCodeHub> {
-    const hub = new OpenCodeHub(connection, pollMs);
+  static async start(connection: OpenCodeConnection, options: OpenCodeExecutorOptions): Promise<OpenCodeHub> {
+    const hub = new OpenCodeHub(connection, options.pollMs ?? 1000, options.requestTimeoutMs ?? 10_000, options.stopTimeoutMs ?? 5_000);
     let connected!: () => void;
-    const ready = new Promise<void>((resolve) => {
-      connected = resolve;
-    });
+    const ready = new Promise<void>((resolve) => { connected = resolve; });
     hub.loop = hub.consume(connected);
     // The first event (server.connected) says the stream is open. Without
     // it, completion still comes from polling.
-    await Promise.race([ready, delay(3000)]);
+    await deadline(() => ready, 3_000).catch(() => undefined);
     return hub;
   }
 
   private async consume(connected: () => void): Promise<void> {
-    try {
-      for await (const event of this.api.events(this.stop.signal)) {
+    while (!this.stop.signal.aborted) {
+      try {
+        for await (const event of this.api.events(this.stop.signal)) {
+          connected();
+          this.dispatch(event);
+        }
+      } catch {
+        // Polling backs up the connection while it is being re-established.
+      } finally {
         connected();
-        this.dispatch(event);
       }
-    } catch {
-      // stream closed or failed: the watchers fall back to polling
-    } finally {
-      connected();
+      await sleep(250, undefined, { signal: this.stop.signal, ref: false }).catch(() => undefined);
     }
   }
 
   private dispatch(event: GlobalEvent): void {
     const payload = event.payload;
+    if (payload.type === 'project.updated' || payload.type === 'server.instance.disposed' || payload.type === 'server.connected') {
+      this.agentLists.clear();
+      this.defaultAgents.clear();
+      this.variantLists.clear();
+    }
     if (payload.type === 'session.created') {
       const info = payload.properties.info;
       const parent = info.parentID === undefined ? undefined : this.watchers.get(info.parentID);
-      if (parent) {
-        parent.sessions.add(info.id);
-        this.watchers.set(info.id, parent);
-      }
+      if (parent) this.track(parent, info.id);
       return;
     }
     // 'sync' payloads (replication events) carry no properties and repeat the bus events.
@@ -336,30 +359,42 @@ class OpenCodeHub {
     this.watchers.get(sessionID)?.onEvent(payload, sessionID);
   }
 
-  agents(directory: string): Promise<Agent[]> {
-    return cached(this.agentLists, directory, () => this.api.agents({ directory }));
+  track(watcher: SessionWatcher, sessionID: string): void {
+    watcher.sessions.add(sessionID);
+    this.watchers.set(sessionID, watcher);
   }
 
-  defaultAgent(directory: string): Promise<string | undefined> {
-    return cached(this.defaultAgents, directory, () => this.api.defaultAgent({ directory }));
+  request<T>(operation: (signal: AbortSignal) => Promise<T>, signal?: AbortSignal): Promise<T> {
+    return deadline(operation, this.requestTimeoutMs, signal === undefined ? this.stop.signal : AbortSignal.any([this.stop.signal, signal]));
+  }
+
+  private config<T>(
+    cache: Map<string, CacheEntry<T>>,
+    key: string,
+    load: (signal: AbortSignal) => Promise<T>,
+    signal: AbortSignal,
+  ): Promise<T> {
+    // An individual caller cancelling must not cancel another agent's
+    // shared settings lookup.
+    return deadline(() => cached(cache, key, () => this.request(load)), this.requestTimeoutMs, signal);
   }
 
   /** "provider/model" → its variants (effort levels), for one directory. */
-  variants(directory: string): Promise<Map<string, string[]>> {
-    return cached(this.variantLists, directory, async () => {
-      const { providers } = await this.api.providers({ directory });
+  variants(cacheKey: string, request: AgentRequest): Promise<Map<string, string[]>> {
+    return this.config(this.variantLists, cacheKey, async (signal) => {
+      const { providers } = await this.api.providers({ directory: request.cwd }, signal);
       const out = new Map<string, string[]>();
       for (const provider of providers) {
         for (const [modelID, model] of Object.entries(provider.models)) out.set(`${provider.id}/${modelID}`, Object.keys(model.variants ?? {}));
       }
       return out;
-    });
+    }, request.signal);
   }
 
   async run(request: AgentRequest, ctx: ExecutorContext, configuredAgent: string | undefined): Promise<AgentResult> {
-    const aborted = { status: 'error', error: { code: 'ABORTED', message: 'aborted' } } as const;
-    if (request.signal.aborted) return aborted;
+    if (request.signal.aborted) return cancelled();
     const directory = request.cwd;
+    const cacheKey = JSON.stringify([ctx.runId, directory]);
     const plan = translateOpenCodePermissions(request.permissions);
     const model = request.model === undefined ? undefined : parseOpenCodeModel(request.model);
     if (request.model !== undefined && model === undefined) {
@@ -369,52 +404,80 @@ class OpenCodeHub {
     let agent: Agent;
     let variant: string | undefined;
     try {
-      const name = request.agentType ?? configuredAgent ?? (await this.defaultAgent(directory)) ?? 'build';
-      const found = (await this.agents(directory)).find((candidate) => candidate.name === name);
+      const name = request.agentType ?? configuredAgent ?? (await this.config(
+        this.defaultAgents, cacheKey, (signal) => this.api.defaultAgent({ directory }, signal), request.signal,
+      )) ?? 'build';
+      const candidates = await this.config(this.agentLists, cacheKey, (signal) => this.api.agents({ directory }, signal), request.signal);
+      const found = candidates.find((candidate) => candidate.name === name);
       if (!found) {
         const code = request.agentType === undefined ? 'HARNESS' : 'CAPABILITY';
         return { status: 'error', error: { code, message: `OpenCode has no agent "${name}" in ${directory}` } };
       }
       agent = found;
-      variant = await this.effortVariant(request, model ?? agent.model, directory, ctx);
+      variant = await this.effortVariant(request, model ?? agent.model, cacheKey, ctx);
     } catch (error) {
-      if (request.signal.aborted) return aborted;
-      return { status: 'error', error: { code: 'HARNESS', message: `cannot read the OpenCode configuration: ${errorInfo(error).message}` } };
+      if (request.signal.aborted) return cancelled();
+      return { status: 'error', error: { code: classifyRequestError(error), message: `cannot read the OpenCode configuration: ${errorInfo(error).message}` } };
     }
-    if (request.signal.aborted) return aborted;
+    if (request.signal.aborted) return cancelled();
 
     const watcher = new SessionWatcher(this, ctx, directory);
+    let attemptedPrompt = false;
+    let acceptedPrompt = false;
+    let completedSession = false;
+    let stopping: Promise<boolean> | undefined;
+    const stop = () => stopping ??= watcher.stop();
+    const onAbort = () => {
+      if (attemptedPrompt && !completedSession) void stop();
+    };
     try {
-      const session = await this.api.createSession({
+      const session = await this.request((signal) => this.api.createSession({
         directory,
         title: `dw ${ctx.runId} ${request.label}`.slice(0, 200),
         permission: openCodeSessionRules(plan, agent.permission),
-      });
-      if (request.signal.aborted) return aborted;
+      }, signal), request.signal);
+      if (request.signal.aborted) return cancelled();
       watcher.root = session.id;
-      watcher.sessions.add(session.id);
-      this.watchers.set(session.id, watcher);
-      await this.api.promptAsync({
-        sessionID: session.id,
-        directory,
-        text: request.prompt,
-        agent: agent.name,
-        ...(model === undefined ? {} : { model }),
-        ...(variant === undefined ? {} : { variant }),
-        ...(request.schema === undefined
-          ? {}
-          : { format: { type: 'json_schema' as const, schema: request.schema, retryCount: MAX_STRUCTURED_OUTPUT_FAILURES - 1 } }),
-      });
+      this.track(watcher, session.id);
+      request.signal.addEventListener('abort', onAbort, { once: true });
+      await this.request((signal) => {
+        attemptedPrompt = true;
+        return this.api.promptAsync({
+          sessionID: session.id,
+          directory,
+          text: request.prompt,
+          agent: agent.name,
+          ...(model === undefined ? {} : { model }),
+          ...(variant === undefined ? {} : { variant }),
+          ...(request.schema === undefined
+            ? {}
+            : { format: { type: 'json_schema' as const, schema: request.schema, retryCount: MAX_STRUCTURED_OUTPUT_FAILURES - 1 } }),
+        }, signal);
+      }, request.signal);
+      acceptedPrompt = true;
       const finished = await watcher.wait(request.signal);
-      return await watcher.result(finished, request.signal.aborted);
+      completedSession = true;
+      const result = await watcher.result(finished, request.signal);
+      request.signal.throwIfAborted();
+      return result;
     } catch (error) {
-      if (watcher.root) {
-        // The server may have accepted the prompt before its response failed.
-        await this.api.abort({ sessionID: watcher.root, directory }).catch(() => undefined);
+      const status = openCodeHttpStatus(error);
+      const rejected = !acceptedPrompt && (status === 400 || status === 401 || status === 403 || status === 404);
+      if (attemptedPrompt && !rejected && !completedSession) {
+        const confirmed = await stop();
+        // A lost submission response does not prove that the prompt was ever
+        // admitted. A successful abort could have happened before admission.
+        if (!acceptedPrompt || !confirmed) {
+          return watcher.fallbackResult({
+            code: 'STOP_UNCONFIRMED',
+            message: 'OpenCode did not confirm the final state of the session; inspect it before replaying side effects',
+          });
+        }
       }
-      if (request.signal.aborted) return watcher.fallbackResult(aborted.error);
+      if (request.signal.aborted) return watcher.fallbackResult(cancelled().error);
       return watcher.fallbackResult({ code: classifyRequestError(error), message: errorInfo(error).message });
     } finally {
+      request.signal.removeEventListener('abort', onAbort);
       for (const id of watcher.sessions) {
         if (this.watchers.get(id) === watcher) this.watchers.delete(id);
       }
@@ -424,7 +487,7 @@ class OpenCodeHub {
   private async effortVariant(
     request: AgentRequest,
     target: { providerID: string; modelID: string } | undefined,
-    directory: string,
+    cacheKey: string,
     ctx: ExecutorContext,
   ): Promise<string | undefined> {
     const effort = request.effort;
@@ -439,7 +502,7 @@ class OpenCodeHub {
       return undefined;
     }
     const key = `${target.providerID}/${target.modelID}`;
-    const variants = (await this.variants(directory)).get(key) ?? [];
+    const variants = (await this.variants(cacheKey, request)).get(key) ?? [];
     if (variants.includes(effort)) return effort;
     notice(`effort "${effort}" is not a variant of ${key} (variants: ${variants.join(', ') || 'none'}); the default is used`);
     return undefined;
@@ -450,7 +513,7 @@ class OpenCodeHub {
     try {
       await this.connection.close();
     } finally {
-      await Promise.race([this.loop, delay(1000)]);
+      await deadline(() => this.loop, 1000).catch(() => undefined);
     }
   }
 }
@@ -459,7 +522,7 @@ type Payload = GlobalEvent['payload'];
 
 /** Wait outcome: the final messages, or nothing when the agent was aborted or never answered. */
 interface Finished {
-  messages?: OpenCodeMessage[];
+  messages: OpenCodeMessage[];
   error?: AgentError;
 }
 
@@ -467,11 +530,13 @@ interface Finished {
 class SessionWatcher {
   root = '';
   readonly sessions = new Set<string>();
-  private readonly usageByMessage = new Map<string, Usage>();
+  private readonly usageByMessage = new Map<string, { usage: Usage; completed: boolean }>();
   /** Assistant messages of the root session, as the events announced them. */
   private readonly rootAssistants = new Set<string>();
   private readonly reported = new Set<string>();
-  private readonly toolNames = new Map<string, string>();
+  private readonly pendingReplies = new Set<string>();
+  private readonly completedReplies = new Set<string>();
+  private nextApprovalCheck = 0;
   private sessionError: unknown;
   private wake: (() => void) | undefined;
 
@@ -488,7 +553,7 @@ class SessionWatcher {
         const info = payload.properties.info;
         if (info.role !== 'assistant') return;
         if (sessionID === this.root) this.rootAssistants.add(info.id);
-        this.usageByMessage.set(info.id, assistantUsage(info));
+        this.recordUsage(sessionID, info);
         this.ctx.onUsage(this.streamedUsage());
         return;
       }
@@ -511,28 +576,60 @@ class SessionWatcher {
         if (sessionID === this.root) this.sessionError = payload.properties.error;
         return;
       case 'permission.asked': {
-        const p = payload.properties;
-        this.refuse(p.id, sessionID, false, `${p.permission} ${p.patterns.join(' ')}`);
+        this.refuse({ id: payload.properties.id, sessionID, kind: 'permission', v2: false });
         return;
       }
       case 'permission.v2.asked': {
-        const p = payload.properties;
-        this.refuse(p.id, sessionID, true, `${p.action} ${p.resources.join(' ')}`);
+        this.refuse({ id: payload.properties.id, sessionID, kind: 'permission', v2: true });
         return;
       }
       case 'question.asked':
-        this.hub.api.rejectQuestion({ requestID: payload.properties.id, directory: this.directory }).catch(() => undefined);
-        this.ctx.onActivity({ kind: 'notice', level: 'warning', code: 'QUESTION_REJECTED', message: 'the agent asked a question; no one answers during a workflow run' });
+      case 'question.v2.asked':
+        this.refuse({ id: payload.properties.id, sessionID, kind: 'question', v2: payload.type === 'question.v2.asked' });
         return;
       default:
         return;
     }
   }
 
-  private refuse(requestID: string, sessionID: string, v2: boolean, what: string): void {
-    const message = 'denied by the workflow runtime: no one can approve a permission request during a run';
-    this.hub.api.rejectPermission({ requestID, sessionID, directory: this.directory, v2, message }).catch(() => undefined);
-    this.ctx.onActivity({ kind: 'notice', level: 'warning', code: 'PERMISSION_REJECTED', message: `permission request refused: ${what}` });
+  private refuse(request: OpenCodePendingRequest): void {
+    const { id: requestID, sessionID, kind, v2 } = request;
+    if (!this.sessions.has(sessionID)) return;
+    const key = JSON.stringify([sessionID, kind, requestID]);
+    if (this.completedReplies.has(key) || this.pendingReplies.has(key)) return;
+    this.pendingReplies.add(key);
+    const directory = this.directory;
+    const message = 'the workflow runtime runs without interactive approvals';
+    this.hub.request((signal) => kind === 'permission'
+      ? this.hub.api.rejectPermission({ requestID, sessionID, directory, v2, message }, signal)
+      : this.hub.api.rejectQuestion({ requestID, sessionID, directory, v2 }, signal))
+      .then(() => {
+        this.completedReplies.add(key);
+        this.ctx.onActivity({
+          kind: 'notice',
+          level: 'warning',
+          code: kind === 'permission' ? 'PERMISSION_REJECTED' : 'QUESTION_REJECTED',
+          message,
+        });
+      }, () => {
+        if (this.once(`reply-failed:${key}`)) this.ctx.onActivity({
+          kind: 'notice', level: 'warning', code: 'APPROVAL_REPLY_FAILED',
+          message: 'OpenCode did not confirm the refusal of an interactive request',
+        });
+      })
+      .finally(() => { this.pendingReplies.delete(key); })
+      .catch(() => undefined);
+  }
+
+  private async reconcileApprovals(signal: AbortSignal): Promise<void> {
+    const { api } = this.hub;
+    const pendingRequests = api.pendingRequests?.bind(api);
+    if (!pendingRequests || Date.now() < this.nextApprovalCheck) return;
+    this.nextApprovalCheck = Date.now() + 1_000;
+    await this.discoverSessions(signal).catch(() => undefined);
+    const requests = await this.hub.request((requestSignal) =>
+      pendingRequests({ directory: this.directory, sessionIDs: [...this.sessions] }, requestSignal), signal).catch(() => []);
+    if (!signal.aborted) for (const request of requests) this.refuse(request);
   }
 
   private onPart(part: Part, parent: { parent?: string }): void {
@@ -542,7 +639,6 @@ class SessionWatcher {
     } else if (part.type === 'tool') {
       const state = part.state;
       if (state.status === 'pending') return;
-      this.toolNames.set(part.callID, part.tool);
       if (this.once(`call:${part.callID}`)) this.ctx.onActivity({ kind: 'tool-call', id: part.callID, tool: part.tool, input: state.input, ...parent });
       if (state.status === 'completed' && this.once(`result:${part.callID}`)) {
         this.ctx.onActivity({ kind: 'tool-result', id: part.callID, tool: part.tool, ok: true, output: state.output, ...parent });
@@ -564,8 +660,15 @@ class SessionWatcher {
 
   private streamedUsage(): Usage {
     const total = emptyUsage();
-    for (const usage of this.usageByMessage.values()) addUsage(total, usage);
+    for (const entry of this.usageByMessage.values()) addUsage(total, entry.usage);
     return total;
+  }
+
+  private recordUsage(sessionID: string, info: AssistantMessage): void {
+    const key = JSON.stringify([sessionID, info.id]);
+    const completed = info.time.completed !== undefined;
+    if (!completed && this.usageByMessage.get(key)?.completed) return;
+    this.usageByMessage.set(key, { usage: assistantUsage(info), completed });
   }
 
   /**
@@ -576,39 +679,41 @@ class SessionWatcher {
    */
   async wait(signal: AbortSignal): Promise<Finished> {
     let idleChecks = 0;
-    let abortedAt: number | undefined;
+    let readFailures = 0;
     for (;;) {
-      if (signal.aborted && abortedAt === undefined) {
-        abortedAt = Date.now();
-        this.hub.api.abort({ sessionID: this.root, directory: this.directory }).catch(() => undefined);
-      }
-      // After an abort, a short grace period to collect what the agent spent.
-      if (abortedAt !== undefined && Date.now() - abortedAt > 5000) return {};
-      await this.sleep(this.hub.pollMs, abortedAt === undefined ? signal : undefined);
-      let busy: boolean;
+      signal.throwIfAborted();
+      await this.sleep(this.hub.pollMs, signal);
       try {
-        const status = (await this.hub.api.status({ directory: this.directory }))[this.root];
-        busy = status !== undefined && status.type !== 'idle';
-      } catch {
-        busy = false;
-      }
-      if (busy) {
-        idleChecks = 0;
+        const running = await this.runningSessions(signal);
+        if (running.length > 0) {
+          idleChecks = 0;
+          readFailures = 0;
+          await this.reconcileApprovals(signal);
+          continue;
+        }
+      } catch (error) {
+        if (++readFailures >= 3 || signal.aborted) throw error;
         continue;
       }
       let messages: OpenCodeMessage[];
       try {
-        messages = await this.readSession();
+        messages = await this.readSession(signal);
+        const last = messages.at(-1)?.info;
+        if (last?.role === 'assistant' && last.time.completed !== undefined) {
+          await this.discoverSessions(signal);
+          if (this.sessions.size === 1 || (await this.runningSessions(signal)).length === 0) return { messages };
+          idleChecks = 0;
+          readFailures = 0;
+          continue;
+        }
       } catch (error) {
-        if (++idleChecks >= 10) return { error: { code: 'HARNESS', message: `cannot read the session: ${errorInfo(error).message}` } };
+        if (++readFailures >= 3 || signal.aborted) throw error;
         continue;
       }
-      const last = messages.at(-1)?.info;
-      if (last?.role === 'assistant' && last.time.completed !== undefined) return { messages };
+      readFailures = 0;
       idleChecks++;
       if (this.sessionError !== undefined && idleChecks >= 3) return { messages, error: openCodeError(this.sessionError) };
-      if (abortedAt !== undefined) return { messages };
-      if (idleChecks >= 30) return { messages, error: { code: 'HARNESS', message: 'the OpenCode session went idle without answering' } };
+      if (idleChecks >= 30) throw new Error('the OpenCode session went idle without answering');
     }
   }
 
@@ -618,49 +723,51 @@ class SessionWatcher {
    * its own response: "Expected OutputFormatJsonSchema"); the assistant
    * messages the events announced are then read one by one.
    */
-  private async readSession(): Promise<OpenCodeMessage[]> {
+  private async readSession(signal: AbortSignal): Promise<OpenCodeMessage[]> {
     const api = this.hub.api;
     try {
-      return await api.messages({ sessionID: this.root, directory: this.directory });
+      return await this.hub.request((requestSignal) => api.messages({ sessionID: this.root, directory: this.directory }, requestSignal), signal);
     } catch (error) {
+      signal.throwIfAborted();
       if (this.rootAssistants.size === 0) throw error;
       const ids = [...this.rootAssistants].sort();
       const out: OpenCodeMessage[] = [];
-      for (const messageID of ids) out.push(await api.message({ sessionID: this.root, messageID, directory: this.directory }));
+      for (const messageID of ids) out.push(await this.hub.request(
+        (requestSignal) => api.message({ sessionID: this.root, messageID, directory: this.directory }, requestSignal), signal,
+      ));
       return out;
     }
   }
 
-  private sleep(ms: number, signal: AbortSignal | undefined): Promise<void> {
+  private sleep(ms: number, signal: AbortSignal): Promise<void> {
     return new Promise((resolve) => {
       const done = () => {
         clearTimeout(timer);
-        signal?.removeEventListener('abort', done);
+        signal.removeEventListener('abort', done);
         this.wake = undefined;
         resolve();
       };
       const timer = setTimeout(done, ms);
       this.wake = done;
-      signal?.addEventListener('abort', done, { once: true });
+      if (signal.aborted) done();
+      else signal.addEventListener('abort', done, { once: true });
     });
   }
 
-  async result(finished: Finished, aborted: boolean): Promise<AgentResult> {
-    const messages = finished.messages ?? [];
+  async result(finished: Finished, signal: AbortSignal): Promise<AgentResult> {
+    const { messages } = finished;
     const assistants = messages.map((m) => m.info).filter((info): info is AssistantMessage => info.role === 'assistant');
-    const usage = emptyUsage();
-    for (const info of assistants) addUsage(usage, assistantUsage(info));
-    addUsage(usage, await this.childrenUsage());
-    if (assistants.length === 0) addUsage(usage, this.streamedUsage());
+    for (const info of assistants) this.recordUsage(this.root, info);
+    await deadline((accountingSignal) => this.captureUsage(accountingSignal, false), this.hub.stopTimeoutMs, signal).catch(() =>
+      this.reportIncompleteUsage());
 
     const last = assistants.at(-1);
     const lastParts = messages.at(-1)?.info.role === 'assistant' ? (messages.at(-1)?.parts ?? []) : [];
     const base: Pick<AgentResult, 'usage' | 'model' | 'session'> = {
-      usage,
+      usage: this.streamedUsage(),
       session: this.root,
       ...(last === undefined ? {} : { model: `${last.providerID}/${last.modelID}` }),
     };
-    if (aborted) return { status: 'error', error: { code: 'ABORTED', message: 'aborted' }, ...base };
     if (finished.error) return { status: 'error', error: finished.error, ...base };
     if (!last) return { status: 'error', error: { code: 'HARNESS', message: 'OpenCode ended without an answer' }, ...base };
     if (last.error !== undefined) return { status: 'error', error: openCodeError(last.error), ...base };
@@ -676,30 +783,78 @@ class SessionWatcher {
     return { status: 'error', error, usage: this.streamedUsage(), ...(this.root === '' ? {} : { session: this.root }) };
   }
 
-  /** Subagent sessions (task tool) spend tokens too; their messages are not in the root session. */
-  private async childrenUsage(): Promise<Usage> {
-    const total = emptyUsage();
-    const visit = async (sessionID: string, depth: number): Promise<void> => {
-      if (depth > 3) return;
-      let children;
+  /** The cancellation listener starts this independently of any in-flight poll. */
+  async stop(): Promise<boolean> {
+    let confirmed = false;
+    await deadline(async (signal) => {
+      const issued = new Set<string>();
+      const abort = async (sessionID: string) => {
+        if (issued.has(sessionID)) return;
+        const stopped = await this.hub.request(
+          (requestSignal) => this.hub.api.abort({ sessionID, directory: this.directory }, requestSignal), signal,
+        );
+        if (stopped === false) throw new Error('OpenCode declined to abort the session');
+        issued.add(sessionID);
+      };
+      await abort(this.root);
+      for (;;) {
+        await this.discoverSessions(signal);
+        const active = await this.runningSessions(signal);
+        if (active.length === 0) break;
+        await Promise.all(active.map(abort));
+        await sleep(this.hub.pollMs, undefined, { signal, ref: false });
+      }
+      confirmed = true;
+      await this.captureUsage(signal, true);
+    }, this.hub.stopTimeoutMs).catch(() => { if (confirmed) this.reportIncompleteUsage(); });
+    return confirmed;
+  }
+
+  private async runningSessions(signal: AbortSignal): Promise<string[]> {
+    const status = await this.hub.request((requestSignal) => this.hub.api.status({ directory: this.directory }, requestSignal), signal);
+    return [...this.sessions].filter((id) => status[id] !== undefined && status[id].type !== 'idle');
+  }
+
+  private async discoverSessions(signal: AbortSignal): Promise<void> {
+    // Set iteration also visits children appended by track().
+    for (const sessionID of this.sessions) {
+      signal.throwIfAborted();
+      const children = await this.hub.request(
+        (requestSignal) => this.hub.api.children({ sessionID, directory: this.directory }, requestSignal), signal,
+      );
+      for (const child of children) this.hub.track(this, child.id);
+    }
+  }
+
+  /** Reconcile observations from SSE and REST by session and message id. */
+  private async captureUsage(signal: AbortSignal, includeRoot: boolean): Promise<void> {
+    let incomplete = false;
+    await this.discoverSessions(signal).catch(() => { incomplete = true; });
+    for (const sessionID of this.sessions) {
+      if (sessionID === this.root && !includeRoot) continue;
+      if (signal.aborted) {
+        incomplete = true;
+        break;
+      }
       try {
-        children = await this.hub.api.children({ sessionID, directory: this.directory });
-      } catch {
-        return;
-      }
-      for (const child of children) {
-        try {
-          for (const m of await this.hub.api.messages({ sessionID: child.id, directory: this.directory })) {
-            if (m.info.role === 'assistant') addUsage(total, assistantUsage(m.info));
-          }
-        } catch {
-          // a child that cannot be read only loses its usage
+        const messages = sessionID === this.root
+          ? await this.readSession(signal)
+          : await this.hub.request((requestSignal) => this.hub.api.messages({ sessionID, directory: this.directory }, requestSignal), signal);
+        for (const { info } of messages) {
+          if (info.role === 'assistant') this.recordUsage(sessionID, info);
         }
-        await visit(child.id, depth + 1);
+      } catch {
+        incomplete = true;
       }
-    };
-    await visit(this.root, 1);
-    return total;
+    }
+    if (incomplete) this.reportIncompleteUsage();
+  }
+
+  private reportIncompleteUsage(): void {
+    if (this.once('incomplete-usage')) this.ctx.onActivity({
+      kind: 'notice', level: 'warning', code: 'USAGE_INCOMPLETE',
+      message: 'OpenCode usage could not be verified for every session; the total includes only observations received',
+    });
   }
 }
 
@@ -765,23 +920,55 @@ function retryAfter(headers: unknown): number | undefined {
 
 /** A failed HTTP call to the server: 4xx is a refused request, anything else the harness. */
 function classifyRequestError(error: unknown): string {
-  const status = ((error as { cause?: { status?: unknown } } | null)?.cause?.status ?? undefined) as unknown;
+  const status = openCodeHttpStatus(error);
+  if (status === 401 || status === 403) return 'AUTH';
   if (status === 404 || status === 400) return 'AGENT_ERROR';
   return 'HARNESS';
 }
 
-function cached<T>(map: Map<string, Promise<T>>, key: string, load: () => Promise<T>): Promise<T> {
-  let entry = map.get(key);
-  if (!entry) {
-    entry = load();
-    entry.catch(() => map.delete(key));
-    map.set(key, entry);
-  }
-  return entry;
+interface CacheEntry<T> {
+  promise: Promise<T>;
+  expires: number;
 }
 
-function delay(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms).unref?.());
+function cached<T>(map: Map<string, CacheEntry<T>>, key: string, load: () => Promise<T>): Promise<T> {
+  const current = map.get(key);
+  const now = Date.now();
+  if (current && current.expires > now) return current.promise;
+  map.delete(key);
+  if (map.size >= 64) {
+    const oldest = map.keys().next().value;
+    if (oldest !== undefined) map.delete(oldest);
+  }
+  const entry = { promise: load(), expires: now + 30_000 };
+  entry.promise.catch(() => { if (map.get(key) === entry) map.delete(key); });
+  map.set(key, entry);
+  return entry.promise;
+}
+
+async function deadline<T>(operation: (signal: AbortSignal) => Promise<T>, ms: number, parent?: AbortSignal): Promise<T> {
+  const controller = new AbortController();
+  const signal = parent === undefined ? controller.signal : AbortSignal.any([parent, controller.signal]);
+  signal.throwIfAborted();
+  const timer = setTimeout(() => controller.abort(new Error(`OpenCode did not respond within ${ms} ms`)), ms);
+  let onAbort!: () => void;
+  try {
+    return await new Promise<T>((resolve, reject) => {
+      onAbort = () => reject(signal.reason);
+      signal.addEventListener('abort', onAbort, { once: true });
+      Promise.resolve().then(() => {
+        signal.throwIfAborted();
+        return operation(signal);
+      }).then(resolve, reject);
+    });
+  } finally {
+    clearTimeout(timer);
+    signal.removeEventListener('abort', onAbort);
+  }
+}
+
+function cancelled() {
+  return { status: 'error', error: { code: 'ABORTED', message: 'aborted' } } as const;
 }
 
 function num(value: number | undefined): number {

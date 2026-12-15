@@ -8,7 +8,7 @@ import {
 } from '../../src/executor/opencode.js';
 import type { AgentActivity, AgentRequest, ExecutorContext, Usage } from '../../src/executor/types.js';
 import { eventsOf, run, runFailing } from '../helpers.js';
-import { DEFAULT_AGENTS, FakeOpenCode } from './opencode-fake.js';
+import { DEFAULT_AGENTS, FakeOpenCode, Turn } from './opencode-fake.js';
 
 function context() {
   const activity: AgentActivity[] = [];
@@ -243,13 +243,233 @@ describe('OpenCode adapter: one agent', () => {
         turn.idle();
       };
     });
+    try {
+      const controller = new AbortController();
+      const pending = executor.run(request({ signal: controller.signal }), context().ctx);
+      setTimeout(() => controller.abort(), 30);
+      const result = await pending;
+      expect(result.error?.code).toBe('ABORTED');
+      expect(result.usage?.input).toBe(3);
+      expect(fake.aborts).toEqual(['ses_0001']);
+    } finally {
+      await executor.close();
+    }
+  });
+
+  it('sends the session abort while a status query is still waiting', async () => {
+    let entered!: (signal: AbortSignal) => void;
+    const waiting = new Promise<AbortSignal>((resolve) => { entered = resolve; });
+    const { fake, executor } = setup((server) => {
+      const status = server.status.bind(server);
+      let first = true;
+      server.behavior = async (turn) => {
+        turn.busy();
+        await turn.abortRequested();
+        turn.idle();
+      };
+      server.status = async (input, signal) => {
+        if (!first || !signal) return status(input);
+        first = false;
+        entered(signal);
+        return new Promise(() => {});
+      };
+    });
     const controller = new AbortController();
-    const pending = executor.run(request({ signal: controller.signal }), context().ctx);
-    setTimeout(() => controller.abort(), 30);
-    const result = await pending;
-    expect(result.error?.code).toBe('ABORTED');
-    expect(result.usage?.input).toBe(3);
-    expect(fake.aborts).toEqual(['ses_0001']);
+    try {
+      const running = executor.run(request({ signal: controller.signal }), context().ctx);
+      const pendingStatus = await waiting;
+      controller.abort();
+      expect((await running).error?.code).toBe('ABORTED');
+      expect(pendingStatus.aborted).toBe(true);
+      expect(fake.aborts).toEqual(['ses_0001']);
+    } finally {
+      controller.abort();
+      await executor.close();
+    }
+  });
+
+  it('reports an unconfirmed stop when a session never confirms that it is idle', async () => {
+    const fake = new FakeOpenCode();
+    let start!: () => void;
+    const started = new Promise<void>((resolve) => { start = resolve; });
+    fake.behavior = (turn) => { turn.busy(); start(); };
+    const executor = new OpenCodeExecutor({
+      connect: async () => fake.connection(), pollMs: 5, requestTimeoutMs: 100, stopTimeoutMs: 25,
+    });
+    const controller = new AbortController();
+    try {
+      const running = executor.run(request({ signal: controller.signal }), context().ctx);
+      await started;
+      controller.abort();
+      expect(await running).toMatchObject({ error: { code: 'STOP_UNCONFIRMED' }, session: 'ses_0001' });
+      expect(fake.aborts).toEqual(['ses_0001']);
+    } finally {
+      controller.abort();
+      await executor.close();
+    }
+  });
+
+  it('reports a lost submission acknowledgement even if the abort endpoint responds', async () => {
+    const controller = new AbortController();
+    const { fake, executor } = setup((server) => {
+      server.promptAsync = async () => {
+        controller.abort();
+        return new Promise(() => {});
+      };
+    });
+    try {
+      expect(await executor.run(request({ signal: controller.signal }), context().ctx)).toMatchObject({
+        error: { code: 'STOP_UNCONFIRMED' }, session: 'ses_0001',
+      });
+      expect(fake.aborts).toEqual(['ses_0001']);
+    } finally {
+      await executor.close();
+    }
+  });
+
+  it('does not double-count streamed child usage when the root is cancelled before answering', async () => {
+    const controller = new AbortController();
+    const { executor } = setup((fake) => {
+      fake.behavior = async (turn) => {
+        turn.busy();
+        new Turn(fake, turn.child(), turn.input).assistant({ tokens: { output: 8 } });
+        await turn.abortRequested();
+        turn.idle();
+      };
+    });
+    try {
+      const { ctx } = context();
+      const result = await executor.run(request({ signal: controller.signal }), { ...ctx, onUsage: () => controller.abort() });
+      expect(result.error?.code).toBe('ABORTED');
+      expect(result.usage?.output).toBe(8);
+    } finally {
+      controller.abort();
+      await executor.close();
+    }
+  });
+
+  it('preserves observed child usage when final session messages cannot be read', async () => {
+    const { executor } = setup((fake) => {
+      const messages = fake.messages.bind(fake);
+      fake.messages = async (input) => {
+        if (fake.sessions.get(input.sessionID)?.parentID) throw new Error('temporarily unavailable');
+        return messages(input);
+      };
+      fake.behavior = (turn) => {
+        new Turn(fake, turn.child(), turn.input).assistant({ tokens: { output: 8 } });
+        turn.assistant({ text: 'pong', tokens: { output: 2 } });
+        turn.idle();
+      };
+    });
+    try {
+      const { ctx, activity } = context();
+      const result = await executor.run(request(), ctx);
+      expect(result.status).toBe('ok');
+      expect(result.usage?.output).toBe(10);
+      expect(activity).toContainEqual(expect.objectContaining({ code: 'USAGE_INCOMPLETE' }));
+    } finally {
+      await executor.close();
+    }
+  });
+
+  it('waits for a child session after the root returns', async () => {
+    let release!: () => void;
+    const released = new Promise<void>((resolve) => { release = resolve; });
+    let rootAnswered!: () => void;
+    const answered = new Promise<void>((resolve) => { rootAnswered = resolve; });
+    const { executor } = setup((fake) => {
+      fake.behavior = async (turn) => {
+        const child = new Turn(fake, turn.child(), turn.input);
+        child.busy();
+        turn.assistant({ text: 'root answer', tokens: { output: 2 } });
+        turn.idle();
+        rootAnswered();
+        await released;
+        child.assistant({ tokens: { output: 8 } });
+        child.idle();
+      };
+    });
+    try {
+      let finished = false;
+      const running = executor.run(request(), context().ctx).then((result) => {
+        finished = true;
+        return result;
+      });
+      await answered;
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(finished).toBe(false);
+      release();
+      expect(await running).toMatchObject({ status: 'ok', text: 'root answer', usage: { output: 10 } });
+    } finally {
+      release();
+      await executor.close();
+    }
+  });
+
+  it('reconciles pending owned requests when the event stream is silent', async () => {
+    const { fake, executor } = setup((server) => {
+      server.streamEvents = false;
+      server.pendingRequests = async ({ sessionIDs }) => [
+        ...sessionIDs.map((sessionID) => ({ id: 'owned', sessionID, kind: 'permission' as const, v2: false })),
+        { id: 'other', sessionID: 'elsewhere', kind: 'permission', v2: false },
+      ];
+      server.behavior = (turn) => turn.busy();
+      const reject = server.rejectPermission.bind(server);
+      server.rejectPermission = async (input) => {
+        await reject(input);
+        const session = server.sessions.get(input.sessionID);
+        const prompt = server.prompts[0];
+        if (session && prompt) {
+          const turn = new Turn(server, session, prompt);
+          turn.assistant({text: 'approved independently'});
+          turn.idle();
+        }
+      };
+    });
+    try {
+      const result = await executor.run(request(), context().ctx);
+      expect(result.status).toBe('ok');
+      expect(fake.rejectedPermissions.map((entry) => entry.requestID)).toEqual(['owned']);
+    } finally {
+      await executor.close();
+    }
+  });
+
+  it('reattaches after the event stream finishes cleanly', async () => {
+    let connections = 0;
+    const { executor } = setup((fake) => {
+      const events = fake.events.bind(fake);
+      fake.events = async function* (signal) {
+        if (++connections === 1) return;
+        yield* events(signal);
+      };
+      fake.behavior = async (turn) => {
+        turn.busy();
+        await new Promise((resolve) => setTimeout(resolve, 300));
+        turn.assistant({ text: 'after reconnect', tokens: { output: 3 } });
+        turn.idle();
+      };
+    });
+    try {
+      const { ctx, usage } = context();
+      expect((await executor.run(request(), ctx)).text).toBe('after reconnect');
+      expect(connections).toBe(2);
+      expect(usage.at(-1)?.output).toBe(3);
+    } finally {
+      await executor.close();
+    }
+  });
+
+  it('reads a new run’s OpenCode defaults without reusing the previous run’s cached profile', async () => {
+    const { fake, executor } = setup();
+    try {
+      expect((await executor.run(request(), { ...context().ctx, runId: 'first' })).status).toBe('ok');
+      fake.defaultAgentName = 'explore';
+      expect((await executor.run(request(), { ...context().ctx, runId: 'second' })).status).toBe('ok');
+      expect(fake.prompts.map((prompt) => prompt.agent)).toEqual(['build', 'explore']);
+    } finally {
+      await executor.close();
+    }
   });
 
   it('does not submit a prompt when cancelled during session creation', async () => {
@@ -318,7 +538,7 @@ describe('OpenCode adapter: one agent', () => {
 });
 
 describe('OpenCode adapter in a run', () => {
-  it('runs a pipeline, journals read-only agents as readers and reports activity', async () => {
+  it('runs a pipeline, journals tool-restricted agents as potential writers and reports activity', async () => {
     const { fake, executor } = setup((fake) => {
       fake.behavior = (turn) => {
         turn.busy();
@@ -334,8 +554,11 @@ describe('OpenCode adapter in a run', () => {
     );
     await executor.close();
     expect(result.result).toEqual(['echo: second echo: first a', 'echo: second echo: first b']);
-    expect(result.journal.entries.filter((e) => e.call.label.startsWith('first')).every((e) => e.call.canWrite === false)).toBe(true);
-    expect(result.journal.entries.filter((e) => e.call.label.startsWith('second')).every((e) => e.call.canWrite === true)).toBe(true);
+    expect(result.journal.entries.every((e) => e.call.canWrite)).toBe(true);
+    expect(eventsOf(result.events, 'permission.gap')).toEqual([
+      expect.objectContaining({ gap: 'read-only', call: expect.objectContaining({ label: 'first a' }) }),
+      expect.objectContaining({ gap: 'read-only', call: expect.objectContaining({ label: 'first b' }) }),
+    ]);
     expect(fake.sessions.size).toBe(4);
     expect(eventsOf(result.events, 'agent.activity').length).toBe(4);
     expect(result.usage.output).toBe(12);

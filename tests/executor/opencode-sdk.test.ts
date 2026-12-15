@@ -1,6 +1,6 @@
 import { chmod, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { createOpencodeClient } from '@opencode-ai/sdk/v2';
+import { createOpencodeClient } from '@opencode-ai/sdk/v2/client';
 import { describe, expect, it } from 'vitest';
 import { connectOpenCode, createSdkApi } from '../../src/executor/opencode-api.js';
 import { withTempDir } from '../helpers.js';
@@ -85,6 +85,36 @@ describe('OpenCode SDK wiring (@opencode-ai/sdk v2 client)', () => {
   it('throws on an error status instead of returning an error field', async () => {
     const { api } = recordingClient({ 'POST /session': () => new Response(JSON.stringify({ name: 'BadRequest', data: { message: 'bad' } }), { status: 400, headers: { 'content-type': 'application/json' } }) });
     await expect(api.createSession({ directory: '/w', title: 't', permission: [] })).rejects.toThrow('bad');
+  });
+
+  it('passes an abort signal through to the actual SDK request', async () => {
+    const controller = new AbortController();
+    let fetchStarted!: (signal: AbortSignal) => void;
+    const started = new Promise<AbortSignal>((resolve) => { fetchStarted = resolve; });
+    const fetch = ((input: Request) => {
+      fetchStarted(input.signal);
+      return new Promise<Response>((_resolve, reject) => {
+        input.signal.addEventListener('abort', () => reject(input.signal.reason), { once: true });
+      });
+    }) as typeof globalThis.fetch;
+    const api = createSdkApi(createOpencodeClient({ baseUrl: 'http://localhost:4096', fetch }));
+    const pending = api.status({ directory: '/work' }, controller.signal);
+    const delivered = await started;
+    const result = expect(pending).rejects.toThrow();
+    controller.abort();
+    await result;
+    expect(delivered.aborted).toBe(true);
+  });
+
+  it('returns only approvals owned by the requested sessions on a legacy server', async () => {
+    const { api } = recordingClient({
+      'GET /permission': json([{id: 'per_1', sessionID: 'ses_1'}, {id: 'per_2', sessionID: 'other'}]),
+      'GET /question': json([{id: 'que_1', sessionID: 'ses_1'}, {id: 'que_2', sessionID: 'other'}]),
+    });
+    expect(await api.pendingRequests?.({ directory: '/work', sessionIDs: ['ses_1'] })).toEqual([
+      {id: 'per_1', sessionID: 'ses_1', kind: 'permission', v2: false},
+      {id: 'que_1', sessionID: 'ses_1', kind: 'question', v2: false},
+    ]);
   });
 
   it('reads the global event stream', async () => {

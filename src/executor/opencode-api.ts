@@ -20,7 +20,7 @@ import type {
   Provider,
   Session,
   SessionStatus,
-} from '@opencode-ai/sdk/v2';
+} from '@opencode-ai/sdk/v2/client';
 import { errorInfo } from '../errors.js';
 
 export interface OpenCodeMessage {
@@ -28,8 +28,15 @@ export interface OpenCodeMessage {
   parts: Part[];
 }
 
+export interface OpenCodePendingRequest {
+  id: string;
+  sessionID: string;
+  kind: 'permission' | 'question';
+  v2: boolean;
+}
+
 export interface OpenCodeApi {
-  createSession(input: { directory: string; title: string; permission: PermissionRule[] }): Promise<Session>;
+  createSession(input: { directory: string; title: string; permission: PermissionRule[] }, signal?: AbortSignal): Promise<Session>;
   /** Starts the agent loop and returns at once (204). */
   promptAsync(input: {
     sessionID: string;
@@ -39,20 +46,21 @@ export interface OpenCodeApi {
     agent?: string;
     format?: OutputFormat;
     variant?: string;
-  }): Promise<void>;
-  abort(input: { sessionID: string; directory: string }): Promise<void>;
-  messages(input: { sessionID: string; directory: string }): Promise<OpenCodeMessage[]>;
+  }, signal?: AbortSignal): Promise<void>;
+  abort(input: { sessionID: string; directory: string }, signal?: AbortSignal): Promise<boolean | void>;
+  messages(input: { sessionID: string; directory: string }, signal?: AbortSignal): Promise<OpenCodeMessage[]>;
   /** One message: unlike messages(), works when the user message carries a json_schema format (opencode 1.18.31). */
-  message(input: { sessionID: string; messageID: string; directory: string }): Promise<OpenCodeMessage>;
-  children(input: { sessionID: string; directory: string }): Promise<Session[]>;
+  message(input: { sessionID: string; messageID: string; directory: string }, signal?: AbortSignal): Promise<OpenCodeMessage>;
+  children(input: { sessionID: string; directory: string }, signal?: AbortSignal): Promise<Session[]>;
   /** Status of the busy sessions of a directory; an idle session may be absent. */
-  status(input: { directory: string }): Promise<Record<string, SessionStatus>>;
-  agents(input: { directory: string }): Promise<Agent[]>;
-  defaultAgent(input: { directory: string }): Promise<string | undefined>;
-  providers(input: { directory: string }): Promise<{ providers: Provider[]; default: Record<string, string> }>;
+  status(input: { directory: string }, signal?: AbortSignal): Promise<Record<string, SessionStatus>>;
+  agents(input: { directory: string }, signal?: AbortSignal): Promise<Agent[]>;
+  defaultAgent(input: { directory: string }, signal?: AbortSignal): Promise<string | undefined>;
+  providers(input: { directory: string }, signal?: AbortSignal): Promise<{ providers: Provider[]; default: Record<string, string> }>;
+  pendingRequests?(input: { directory: string; sessionIDs: readonly string[] }, signal?: AbortSignal): Promise<OpenCodePendingRequest[]>;
   /** Refuses a permission request (v1 'permission.asked' or v2 'permission.v2.asked'). */
-  rejectPermission(input: { requestID: string; sessionID: string; directory: string; v2: boolean; message: string }): Promise<void>;
-  rejectQuestion(input: { requestID: string; directory: string }): Promise<void>;
+  rejectPermission(input: { requestID: string; sessionID: string; directory: string; v2: boolean; message: string }, signal?: AbortSignal): Promise<void>;
+  rejectQuestion(input: { requestID: string; directory: string; sessionID?: string; v2?: boolean }, signal?: AbortSignal): Promise<void>;
   /** Events of every directory of the server, until the signal aborts. */
   events(signal: AbortSignal): AsyncIterable<GlobalEvent>;
 }
@@ -64,14 +72,38 @@ export interface OpenCodeConnection {
   close(): Promise<void>;
 }
 
-const THROW = { throwOnError: true } as const;
+function requestOptions(signal: AbortSignal | undefined) {
+  return { throwOnError: true, ...(signal === undefined ? {} : { signal }) } as const;
+}
 
 export function createSdkApi(client: OpencodeClient): OpenCodeApi {
+  // A legacy server may lack some listing routes. A 404 on a per-session
+  // route can also mean that this particular session has gone away.
+  const unavailable = new Set<string>();
+  const list = async <T extends { id: string; sessionID: string }>(
+    route: string,
+    load: () => Promise<T[]>,
+    kind: OpenCodePendingRequest['kind'],
+    v2: boolean,
+  ): Promise<OpenCodePendingRequest[]> => {
+    if (unavailable.has(route)) return [];
+    try {
+      const entries = await load();
+      return entries.map(({ id, sessionID }) => ({ id, sessionID, kind, v2 }));
+    } catch (error) {
+      const status = openCodeHttpStatus(error);
+      if (status === 404 || status === 405) {
+        if (status === 405 || !v2) unavailable.add(route);
+        return [];
+      }
+      throw error;
+    }
+  };
   return {
-    async createSession({ directory, title, permission }) {
-      return (await client.session.create({ directory, title, permission }, THROW)).data;
+    async createSession({ directory, title, permission }, signal) {
+      return (await client.session.create({ directory, title, permission }, requestOptions(signal))).data;
     },
-    async promptAsync({ sessionID, directory, text, model, agent, format, variant }) {
+    async promptAsync({ sessionID, directory, text, model, agent, format, variant }, signal) {
       await client.session.promptAsync(
         {
           sessionID,
@@ -82,45 +114,70 @@ export function createSdkApi(client: OpencodeClient): OpenCodeApi {
           ...(format === undefined ? {} : { format }),
           ...(variant === undefined ? {} : { variant }),
         },
-        THROW,
+        requestOptions(signal),
       );
     },
-    async abort({ sessionID, directory }) {
-      await client.session.abort({ sessionID, directory }, THROW);
+    async abort({ sessionID, directory }, signal) {
+      return (await client.session.abort({ sessionID, directory }, requestOptions(signal))).data;
     },
-    async messages({ sessionID, directory }) {
-      return (await client.session.messages({ sessionID, directory }, THROW)).data;
+    async messages({ sessionID, directory }, signal) {
+      return (await client.session.messages({ sessionID, directory }, requestOptions(signal))).data;
     },
-    async message({ sessionID, messageID, directory }) {
-      return (await client.session.message({ sessionID, messageID, directory }, THROW)).data;
+    async message({ sessionID, messageID, directory }, signal) {
+      return (await client.session.message({ sessionID, messageID, directory }, requestOptions(signal))).data;
     },
-    async children({ sessionID, directory }) {
-      return (await client.session.children({ sessionID, directory }, THROW)).data;
+    async children({ sessionID, directory }, signal) {
+      return (await client.session.children({ sessionID, directory }, requestOptions(signal))).data;
     },
-    async status({ directory }) {
-      return (await client.session.status({ directory }, THROW)).data;
+    async status({ directory }, signal) {
+      return (await client.session.status({ directory }, requestOptions(signal))).data;
     },
-    async agents({ directory }) {
-      return (await client.app.agents({ directory }, THROW)).data;
+    async agents({ directory }, signal) {
+      return (await client.app.agents({ directory }, requestOptions(signal))).data;
     },
-    async defaultAgent({ directory }) {
-      return (await client.config.get({ directory }, THROW)).data.default_agent;
+    async defaultAgent({ directory }, signal) {
+      return (await client.config.get({ directory }, requestOptions(signal))).data.default_agent;
     },
-    async providers({ directory }) {
-      return (await client.config.providers({ directory }, THROW)).data;
+    async providers({ directory }, signal) {
+      return (await client.config.providers({ directory }, requestOptions(signal))).data;
     },
-    async rejectPermission({ requestID, sessionID, directory, v2, message }) {
-      if (v2) await client.v2.session.permission.reply({ sessionID, requestID, reply: 'reject', message }, THROW);
-      else await client.permission.reply({ requestID, directory, reply: 'reject', message }, THROW);
+    async pendingRequests({ directory, sessionIDs }, signal) {
+      const options = requestOptions(signal);
+      const owned = new Set(sessionIDs);
+      const pending = await Promise.allSettled([
+        list('v1-permission', async () => (await client.permission.list({ directory }, options)).data, 'permission', false),
+        list('v1-question', async () => (await client.question.list({ directory }, options)).data, 'question', false),
+        ...sessionIDs.flatMap((sessionID) => [
+          list('v2-permission', async () => (await client.v2.session.permission.list({ sessionID }, options)).data.data, 'permission', true),
+          list('v2-question', async () => (await client.v2.session.question.list({ sessionID }, options)).data.data, 'question', true),
+        ]),
+      ]);
+      return pending.flatMap((entry) => entry.status === 'fulfilled' ? entry.value.filter((item) => owned.has(item.sessionID)) : []);
     },
-    async rejectQuestion({ requestID, directory }) {
-      await client.question.reject({ requestID, directory }, THROW);
+    async rejectPermission({ requestID, sessionID, directory, v2, message }, signal) {
+      const options = requestOptions(signal);
+      if (v2) await client.v2.session.permission.reply({ sessionID, requestID, reply: 'reject', message }, options);
+      else if ((await client.permission.reply({ requestID, directory, reply: 'reject', message }, options)).data === false) {
+        throw new Error('OpenCode did not refuse the permission request');
+      }
+    },
+    async rejectQuestion({ requestID, directory, sessionID, v2 }, signal) {
+      const options = requestOptions(signal);
+      if (v2 && sessionID !== undefined) await client.v2.session.question.reject({ sessionID, requestID }, options);
+      else if ((await client.question.reject({ requestID, directory }, options)).data === false) {
+        throw new Error('OpenCode did not refuse the question');
+      }
     },
     async *events(signal) {
-      const { stream } = await client.global.event({ signal });
+      const { stream } = await client.global.event({ signal, sseMaxRetryAttempts: 1 });
       yield* stream;
     },
   };
+}
+
+export function openCodeHttpStatus(error: unknown): number | undefined {
+  const status = (error as { cause?: { status?: unknown } } | null)?.cause?.status;
+  return typeof status === 'number' ? status : undefined;
 }
 
 export interface ConnectOptions {
@@ -146,7 +203,7 @@ export interface ConnectOptions {
  * the runtime's environment, so provider variables pass through.
  */
 export async function connectOpenCode(options: ConnectOptions = {}): Promise<OpenCodeConnection> {
-  const sdk = await import('@opencode-ai/sdk/v2');
+  const sdk = await import('@opencode-ai/sdk/v2/client');
   if (options.baseUrl !== undefined) {
     const auth = options.password === undefined ? {} : { authorization: basicAuth(options.username ?? 'opencode', options.password) };
     const client = sdk.createOpencodeClient({ baseUrl: options.baseUrl, headers: auth });
