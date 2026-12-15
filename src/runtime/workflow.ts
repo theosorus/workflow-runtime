@@ -1,5 +1,5 @@
 import { dirname, resolve } from 'node:path';
-import { WorkflowError, errorInfo, type ErrorInfo } from '../errors.js';
+import { WorkflowError, errorInfo, isErrorCode, type ErrorInfo } from '../errors.js';
 import { loadScript, loadScriptFile, type LoadedScript } from '../script/load.js';
 import { toHost } from '../vm/marshal.js';
 import { Sandbox, type SandboxBridge } from '../vm/sandbox.js';
@@ -15,7 +15,8 @@ export class ScriptRuntimeError extends WorkflowError {
 
   constructor(workflowName: string, thrown: unknown) {
     const info = errorInfo(thrown);
-    super('SCRIPT_ERROR', `workflow "${workflowName}" failed: ${info.name}: ${info.message}`, { name: 'ScriptRuntimeError' });
+    super(isErrorCode(info.code) ? info.code : 'SCRIPT_ERROR',
+      `workflow "${workflowName}" failed: ${info.name}: ${info.message}`, { name: 'ScriptRuntimeError' });
     this.scriptStack = readStack(thrown);
   }
 }

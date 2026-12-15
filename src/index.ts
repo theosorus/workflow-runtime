@@ -18,6 +18,7 @@ export {
   defaultConcurrency,
   type AgentRecord,
   type AgentRecordStatus,
+  type RunIssue,
   type WorkflowSource,
 } from './runtime/context.js';
 export { MAX_STRUCTURED_OUTPUT_FAILURES } from './runtime/schema.js';

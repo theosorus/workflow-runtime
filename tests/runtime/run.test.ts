@@ -13,6 +13,7 @@ describe('events', () => {
     expect(events.map((e) => e.seq)).toEqual([0, 1, 2, 3, 4, 5]);
     for (const event of events) {
       expect(event.runId).toBe(result.runId);
+      expect(event.executionId).toBe(result.executionId);
       expect(event.ts).toBeGreaterThanOrEqual(before);
     }
     expect(events.map((e) => e.ts)).toEqual([...events.map((e) => e.ts)].sort((a, b) => a - b));
@@ -36,6 +37,34 @@ describe('events', () => {
 });
 
 describe('run outcome', () => {
+  it('retains the runtime code of a script error and reports partial errors as structured issues', async () => {
+    const permissionsConfig = { executors: {} };
+    const executor = new FakeExecutor();
+    const execute = (body: string) => runWorkflow({ script: script(body), executors: [executor], permissionsConfig });
+    await expect(execute("return agent('refused')")).rejects.toMatchObject({ code: 'NOT_AUTHORIZED', status: 'failed' });
+    const partial = await execute("return parallel([() => agent('refused'), () => 2])");
+    expect(partial.result).toEqual([null, 2]);
+    expect(partial.issues).toEqual([
+      expect.objectContaining({ combinator: 'parallel', path: '', index: 0, error: expect.objectContaining({ code: 'NOT_AUTHORIZED' }) }),
+    ]);
+    expect(executor.calls).toHaveLength(0);
+  });
+
+  it('validates transport output before completing the persisted run', async () => {
+    const events: string[] = [];
+    const end = vi.fn(async () => {});
+    await expect(runWorkflow({
+      script: script('return 1n'),
+      executors: [],
+      journal: { begin: async () => ({ kind: 'live' }), record: async () => {}, end },
+      validateResult: () => { throw new WorkflowError('OUTPUT_NOT_SERIALIZABLE', 'unsupported result'); },
+      onEvent: (event) => { if (event.type === 'run.end') events.push(event.status); },
+    })).rejects.toMatchObject({ code: 'OUTPUT_NOT_SERIALIZABLE', status: 'failed' });
+    expect(end).toHaveBeenCalledOnce();
+    expect(end.mock.calls[0]).toEqual([expect.objectContaining({ status: 'failed' })]);
+    expect(events).toEqual(['failed']);
+  });
+
   it('returns runId, result, usage, logs and agents', async () => {
     const executor = new FakeExecutor({ usage: { input: 3, output: 2, cacheRead: 1, cacheWrite: 0, costUsd: 0.01 } });
     const result = await run("log('x')\nreturn await agent('a')", { executor, runId: 'wf_test' });

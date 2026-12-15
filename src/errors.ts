@@ -1,40 +1,51 @@
 /**
  * Stable error codes. Clients (CLI, app) switch on `code`, never on messages.
  */
-export type ErrorCode =
+const ERROR_CODES = [
   // Script loading (before the run starts)
-  | 'SCRIPT_SYNTAX'
-  | 'META_MISSING'
-  | 'META_NOT_LITERAL'
-  | 'META_INVALID'
-  | 'FORBIDDEN_MODULE'
-  | 'UNSUPPORTED_EXPORT'
-  | 'NONDETERMINISTIC'
+  'SCRIPT_SYNTAX',
+  'META_MISSING',
+  'META_NOT_LITERAL',
+  'META_INVALID',
+  'FORBIDDEN_MODULE',
+  'UNSUPPORTED_EXPORT',
+  'NONDETERMINISTIC',
   // Primitive misuse inside a script
-  | 'INVALID_ARGUMENT'
-  | 'INVALID_OPTION'
-  | 'INVALID_SCHEMA'
-  | 'STRUCTURED_OUTPUT'
-  | 'ITEM_CAP'
-  | 'AGENT_CAP'
-  | 'BUDGET_EXCEEDED'
-  | 'WORKFLOW_NESTING'
-  | 'WORKFLOW_NOT_FOUND'
+  'INVALID_ARGUMENT',
+  'INVALID_OPTION',
+  'INVALID_SCHEMA',
+  'STRUCTURED_OUTPUT',
+  'ITEM_CAP',
+  'AGENT_CAP',
+  'BUDGET_EXCEEDED',
+  'WORKFLOW_NESTING',
+  'WORKFLOW_NOT_FOUND',
   // Executors, authorization (D5) and capabilities
-  | 'UNKNOWN_EXECUTOR'
-  | 'NO_EXECUTOR'
-  | 'NOT_AUTHORIZED'
-  | 'CAPABILITY'
-  | 'WORKTREE'
+  'UNKNOWN_EXECUTOR',
+  'NO_EXECUTOR',
+  'NOT_AUTHORIZED',
+  'CAPABILITY',
+  'WORKTREE',
   // Journal (D15)
-  | 'JOURNAL_NOT_FOUND'
-  | 'JOURNAL_FORMAT'
-  | 'JOURNAL_LOCKED'
-  | 'JOURNAL_IO'
+  'JOURNAL_NOT_FOUND',
+  'JOURNAL_FORMAT',
+  'JOURNAL_LOCKED',
+  'JOURNAL_IO',
   // Run level
-  | 'INVALID_RUN_OPTIONS'
-  | 'SCRIPT_ERROR'
-  | 'ABORTED';
+  'INVALID_RUN_OPTIONS',
+  'SCRIPT_ERROR',
+  'OUTPUT_NOT_SERIALIZABLE',
+  'RUN_TIMEOUT',
+  'STOP_UNCONFIRMED',
+  'ABORTED',
+] as const;
+
+export type ErrorCode = (typeof ERROR_CODES)[number];
+const knownCodes: ReadonlySet<string> = new Set(ERROR_CODES);
+
+export function isErrorCode(code: unknown): code is ErrorCode {
+  return typeof code === 'string' && knownCodes.has(code);
+}
 
 /** Which JS error constructor a script sees when this error crosses into the VM. */
 export type ScriptErrorKind = 'Error' | 'TypeError' | 'RangeError';

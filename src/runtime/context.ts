@@ -27,6 +27,14 @@ export interface WorkflowSource {
 
 export type AgentRecordStatus = 'running' | 'ok' | 'skipped' | 'error' | 'cached';
 
+/** An item failed while parallel() or pipeline() kept the run going. */
+export interface RunIssue {
+  combinator: 'parallel' | 'pipeline';
+  index: number;
+  path: string;
+  error: ErrorInfo;
+}
+
 /** One agent() call of the run, as reported in the run result. */
 export interface AgentRecord {
   callId: string;
@@ -104,6 +112,7 @@ export class RunContext {
   private reusedOutput = 0;
   readonly logs: string[] = [];
   readonly agents: AgentRecord[] = [];
+  readonly issues: RunIssue[] = [];
   readonly racyScopes = new Set<string>();
 
   private readonly controller = new AbortController();

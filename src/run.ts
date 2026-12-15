@@ -13,6 +13,7 @@ import {
   RunContext,
   defaultConcurrency,
   type AgentRecord,
+  type RunIssue,
   type RunSettings,
   type WorkflowSource,
 } from './runtime/context.js';
@@ -56,6 +57,8 @@ export interface RunWorkflowOptions {
   signal?: AbortSignal;
   /** Working directory of the agents (and repository for worktrees). Default: process.cwd(). */
   cwd?: string;
+  /** Optional boundary check for clients that need to transport the final value. Throws on unsupported values. */
+  validateResult?: (result: unknown) => void;
   /** Workflows that workflow(name) can run. */
   workflows?: Record<string, WorkflowSource>;
   runId?: string;
@@ -63,10 +66,13 @@ export interface RunWorkflowOptions {
 
 export interface RunResult {
   runId: string;
+  /** Identifies this execution of the run, including a single resume. */
+  executionId: string;
   result: unknown;
   usage: Usage;
   logs: string[];
   agents: AgentRecord[];
+  issues: RunIssue[];
   /** Scopes whose call order depended on response times. */
   racyScopes: string[];
   /** Persisted journal of the run (FileJournal): file, generation, reuse. */
@@ -76,10 +82,12 @@ export interface RunResult {
 /** The run started and did not complete. Carries what happened until then. */
 export class RunFailedError extends WorkflowError {
   readonly runId: string;
+  readonly executionId: string;
   readonly status: Exclude<RunStatus, 'completed'>;
   readonly usage: Usage;
   readonly logs: string[];
   readonly agents: AgentRecord[];
+  readonly issues: RunIssue[];
   readonly racyScopes: string[];
   readonly scriptStack: string | undefined;
 
@@ -91,10 +99,12 @@ export class RunFailedError extends WorkflowError {
       cause,
     });
     this.runId = run.runId;
+    this.executionId = run.events.executionId;
     this.status = status;
     this.usage = { ...run.usage };
     this.logs = [...run.logs];
     this.agents = [...run.agents];
+    this.issues = [...run.issues];
     this.racyScopes = [...run.racyScopes];
     const stack = (cause as { scriptStack?: unknown } | null)?.scriptStack;
     this.scriptStack = typeof stack === 'string' ? stack : undefined;
@@ -146,6 +156,7 @@ export async function runWorkflow(options: RunWorkflowOptions): Promise<RunResul
     );
     // The journal may have failed while the last results came back.
     if (run.failure !== undefined) throw run.failure;
+    options.validateResult?.(result);
     outcome = { status: 'completed', result };
   } catch (error) {
     outcome = { status: abortedByCaller ? 'aborted' : 'failed', cause: run.failure ?? error };
@@ -170,10 +181,12 @@ export async function runWorkflow(options: RunWorkflowOptions): Promise<RunResul
   if (outcome.status !== 'completed') throw new RunFailedError(run, outcome.status, outcome.cause);
   return {
     runId: run.runId,
+    executionId: run.events.executionId,
     result: outcome.result,
     usage: { ...run.usage },
     logs: [...run.logs],
     agents: [...run.agents],
+    issues: [...run.issues],
     racyScopes: [...run.racyScopes],
     ...(journal === undefined ? {} : { journal }),
   };

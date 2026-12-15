@@ -7,7 +7,9 @@ import type { WorkflowMeta } from '../script/meta.js';
 /** Fields every event carries. `ts` is a host timestamp (ms since epoch). */
 export interface EventEnvelope {
   runId: string;
-  /** Strictly increasing within a run, starting at 0. */
+  /** Unique to this invocation, including when it resumes an existing run. */
+  executionId: string;
+  /** Strictly increasing within an execution, starting at 0. */
   seq: number;
   ts: number;
 }
@@ -180,4 +182,5 @@ export type RunEventBody =
 export type RunEvent = RunEventBody & EventEnvelope;
 export type RunEventType = RunEvent['type'];
 export type RunEventOf<T extends RunEventType> = Extract<RunEvent, { type: T }>;
+/** Receives an immutable snapshot. Returned promises are observed but never awaited. */
 export type RunEventListener = (event: RunEvent) => void;

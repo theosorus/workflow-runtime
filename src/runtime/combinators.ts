@@ -104,6 +104,7 @@ function collect(run: RunContext, scope: Scope, name: 'parallel' | 'pipeline', s
   const out = settled.map((entry, i) => {
     if (entry.ok) return entry.value;
     const info = errorInfo(entry.value);
+    run.issues.push({ combinator: name, index: i, path: scope.path, error: info });
     if (info.name === BUDGET_ERROR_NAME) {
       dropped++;
       return null;
