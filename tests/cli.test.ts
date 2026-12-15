@@ -1,4 +1,4 @@
-import { writeFile } from 'node:fs/promises';
+import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { main } from '../src/cli.js';
@@ -9,6 +9,10 @@ async function cli(argv: string[]): Promise<{ code: number; stdout: string; stde
   let stderr = '';
   const code = await main(argv, { stdout: (t) => (stdout += t), stderr: (t) => (stderr += t) });
   return { code, stdout, stderr };
+}
+
+function records(stdout: string): Record<string, unknown>[] {
+  return stdout.trim().split('\n').map((line) => JSON.parse(line) as Record<string, unknown>);
 }
 
 describe('dw run', () => {
@@ -119,5 +123,112 @@ describe('dw run', () => {
     const help = await cli(['--help']);
     expect(help.code).toBe(0);
     expect(help.stdout).toContain('dw run <script>');
+  });
+
+  it('streams ordered NDJSON with a new execution id on resume and passes run options', async () => {
+    await withTempDir(async (dir) => {
+      const file = join(dir, 'wf.js');
+      const journalDir = join(dir, 'runs');
+      await writeFile(file, script("return { total: budget.total, text: await agent('sample') }"));
+      const argv = ['run', file, '--events', '--executor', 'fake', '--cwd', dir, '--concurrency', '2', '--budget', '10', '--journal-dir', journalDir];
+      const first = await cli(argv);
+      expect(first.code).toBe(0);
+      const trace = records(first.stdout);
+      expect(trace.map((line) => line.type)).toEqual(['run.start', 'agent.start', 'agent.end', 'run.end', 'run.result']);
+      expect(trace.slice(0, -1).map((line) => line.seq)).toEqual([0, 1, 2, 3]);
+      const runId = trace[0]?.runId as string;
+      const executionId = trace[0]?.executionId as string;
+      expect(executionId).toBeTruthy();
+      for (const line of trace) expect(line).toMatchObject({ version: 1, runId, executionId });
+      expect(trace[0]).toMatchObject({ budget: 10, concurrency: 2 });
+      expect(trace[1]).toMatchObject({ cwd: dir });
+      expect(trace.at(-1)).toMatchObject({ status: 'completed', exitCode: 0, result: { total: 10, text: 'fake: sample' } });
+
+      const second = await cli([...argv, '--resume', runId]);
+      const resumed = records(second.stdout);
+      expect(second.code).toBe(0);
+      expect(resumed[0]).toMatchObject({ runId, seq: 0, journal: { generation: 1 } });
+      expect(resumed[0]?.executionId).not.toBe(executionId);
+      expect(resumed[1]).toMatchObject({ type: 'agent.cached' });
+    });
+  });
+
+  it('keeps partial results and allows callers to opt into a nonzero exit code', async () => {
+    await withTempDir(async (dir) => {
+      const file = join(dir, 'wf.js');
+      await writeFile(file, script("return parallel([() => agent('sample')])"));
+      const argv = ['run', file, '--permissions', '{"executors":{"fake":{"enabled":false,"models":"*"}}}', '--events'];
+      const ordinary = await cli(argv);
+      expect(ordinary.code).toBe(0);
+      const strict = await cli([...argv, '--fail-on-agent-error']);
+      expect(strict.code).toBe(1);
+      const trace = records(strict.stdout);
+      expect(trace.at(-2)).toMatchObject({ type: 'run.end', status: 'completed' });
+      expect(trace.at(-1)).toMatchObject({
+        type: 'run.result',
+        status: 'completed',
+        exitCode: 1,
+        result: [null],
+        error: { code: 'PARTIAL_FAILURE' },
+        issues: [{ combinator: 'parallel', index: 0, error: { code: 'NOT_AUTHORIZED' } }],
+      });
+    });
+  });
+
+  it('validates non-JSON results before completing the journal and retains the run id', async () => {
+    await withTempDir(async (dir) => {
+      const file = join(dir, 'wf.js');
+      const journalDir = join(dir, 'runs');
+      await writeFile(file, script("await agent('sample'); return { amount: 1n };"));
+      const { code, stdout } = await cli(['run', file, '--events', '--journal-dir', journalDir]);
+      expect(code).toBe(1);
+      const trace = records(stdout);
+      const terminal = trace.at(-1);
+      const runId = terminal?.runId as string;
+      expect(terminal).toMatchObject({
+        type: 'run.result',
+        status: 'failed',
+        exitCode: 1,
+        executionId: trace[0]?.executionId,
+        error: { code: 'OUTPUT_NOT_SERIALIZABLE', message: expect.stringContaining('$["amount"]') },
+      });
+      expect(trace.at(-2)).toMatchObject({ type: 'run.end', status: 'failed' });
+      const journal = records(await readFile(join(journalDir, runId, 'journal.jsonl'), 'utf8'));
+      expect(journal.at(-1)).toMatchObject({ type: 'end', status: 'failed' });
+    });
+  });
+
+  it.each(['new Map([[1, 2]])', 'new Set([1])', 'Infinity', '(() => { let a = {}; a.a = a; return a; })()'])(
+    'reports an unsupported value in the JSON CLI result (%s)', async (expression) => {
+      await withTempDir(async (dir) => {
+        const file = join(dir, 'wf.js');
+        await writeFile(file, script(`return ${expression}`));
+        const result = await cli(['run', file]);
+        expect(result.code).toBe(1);
+        expect(JSON.parse(result.stdout)).toMatchObject({ status: 'failed', error: { code: 'OUTPUT_NOT_SERIALIZABLE' } });
+      });
+    },
+  );
+
+  it('writes only one terminal NDJSON record when an option fails validation', async () => {
+    const { code, stdout } = await cli(['run', 'unused.js', '--events', '--concurrency', '1.5']);
+    expect(code).toBe(1);
+    expect(records(stdout)).toEqual([{
+      type: 'run.result', version: 1, status: 'failed', exitCode: 1,
+      error: { code: 'INVALID_ARGS', message: '--concurrency must be a positive integer' },
+    }]);
+  });
+
+  it('reports execution timeout consistently in run.end and run.result', async () => {
+    await withTempDir(async (dir) => {
+      const file = join(dir, 'wf.js');
+      await writeFile(file, script('await new Promise(() => {});'));
+      const { code, stdout } = await cli(['run', file, '--events', '--timeout-ms', '30']);
+      expect(code).toBe(1);
+      expect(records(stdout).slice(-2)).toMatchObject([
+        { type: 'run.end', status: 'failed', error: { code: 'RUN_TIMEOUT' } },
+        { type: 'run.result', status: 'failed', exitCode: 1, error: { code: 'RUN_TIMEOUT' } },
+      ]);
+    });
   });
 });

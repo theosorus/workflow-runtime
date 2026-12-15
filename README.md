@@ -26,6 +26,28 @@ node dist/cli.js run mon-workflow.js --executor opencode \
 
 Avec `--journal-dir`, le run est enregistré dans `<dossier>/<runId>/journal.jsonl`. `--resume <runId>` relance le script sous le même identifiant et applique les règles d’invalidation D15. Pour une reprise à l’identique, réutilise les mêmes options de harnais et de modèle. [Journal et reprise](docs/architecture.md#journal-et-reprise)
 
+### Suivre un run et l’intégrer dans une application
+
+```sh
+node dist/cli.js run mon-workflow.js --executor opencode --permissions @permissions.json \
+  --cwd /chemin/vers/projet --journal-dir .dw/runs --events \
+  --budget 5000 --concurrency 2 --timeout-ms 900000 --fail-on-agent-error
+```
+
+Le budget s’applique aux tokens de sortie. Une fois le plafond atteint, le runtime cesse de lancer de nouveaux agents. Les agents déjà partis peuvent dépasser ce total. `--cwd` désigne le répertoire de travail des agents.
+
+Avec `--events`, stdout contient un objet JSON par ligne, chacun marqué `version: 1`. Les événements portent la paire `(executionId, seq)`, qui permet de les ordonner au sein d’une exécution. Une reprise conserve le `runId` et reçoit un nouvel `executionId`. La ligne finale `run.result` contient le résultat ou l’erreur, le statut du run et le code de sortie du CLI. Les diagnostics restent sur stderr.
+
+Le client doit lire stdout pendant le run. Si la file d’événements non livrés dépasse 1 Mio, le CLI demande l’arrêt du run et signale `EVENT_OUTPUT_FAILED` sur le flux où il peut encore écrire.
+
+`--fail-on-agent-error` donne un code de sortie 1 si un agent ou une branche a échoué et conserve le résultat partiel. Le statut du runtime peut être `completed` si le script a rendu un résultat malgré cet échec. Le tableau `issues` donne les erreurs des branches sous une forme structurée.
+
+Le CLI encode les résultats en JSON et les dates valides au format ISO. Un résultat qui contient un cycle, une `Map`, un `Set` ou un `BigInt` échoue avec le code `OUTPUT_NOT_SERIALIZABLE`, avant la clôture du journal.
+
+Le dossier `.dw/` est ignoré par Git dans ce dépôt. Un journal contient les instructions et résultats des agents. Choisis un dossier de stockage privé si ton workflow traite des données sensibles.
+
+Pour produire le paquet local, lance `npm ci` puis `npm pack`. L’étape `prepack` génère l’exécutable `dw` et les fichiers d’API dans `dist/`.
+
 ## Documents
 
 - `docs/vision.md` : le projet dans son ensemble et le périmètre du runtime

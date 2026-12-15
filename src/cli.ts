@@ -1,9 +1,12 @@
 #!/usr/bin/env node
-import { readFile } from 'node:fs/promises';
+import { readFile, stat } from 'node:fs/promises';
 import { realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
+import { prepareWorkflowResult } from './cli/json-result.js';
+import { CliOutput } from './cli/output.js';
 import { ScriptLoadError, WorkflowError, errorInfo } from './errors.js';
+import type { RunStatus } from './events/types.js';
 import { validatePermissionsConfig, type PermissionsConfig } from './executor/authorization.js';
 import { ClaudeCodeExecutor } from './executor/claude-code.js';
 import { FakeExecutor } from './executor/fake.js';
@@ -12,12 +15,13 @@ import type { Executor } from './executor/types.js';
 import { RunFailedError, runWorkflow } from './run.js';
 
 export interface CliIo {
-  stdout: (text: string) => void;
+  /** May return a promise to hold further writes until the destination is ready. */
+  stdout: (text: string) => unknown;
   stderr: (text: string) => void;
 }
 
 const USAGE = `Usage: dw run <script> [--args <json|@file>] [--executor <id>]... [--permissions <json|@file>]
-              [--journal-dir <dir> [--resume <runId>]]
+              [--journal-dir <dir> [--resume <runId>]] [--events]
 
 Runs a workflow script and prints the run as JSON.
   --executor <id>        harness of the agents: claude-code, opencode or fake
@@ -25,9 +29,16 @@ Runs a workflow script and prints the run as JSON.
                          default: fake, which spends nothing)
   --permissions <json>   allowed executors and models (D5):
                          {"executors":{"<id>":{"enabled":true,"models":"*"}}}
+  --events               stream versioned NDJSON, ending with a run.result record
+  --budget <tokens>      stop starting agents once this many output tokens are spent
+  --concurrency <count>  maximum agents running at once
+  --cwd <dir>            working directory of the agents
+  --timeout-ms <ms>      time limit for the run
+  --fail-on-agent-error  return exit code 1 if an agent or combinator branch errored
   --journal-dir <dir>    persist the run in <dir>/<runId>/journal.jsonl
   --resume <runId>       resume that run from its journal (needs --journal-dir);
-                         saved results are reused where it is safe (D15)`;
+                         saved results are reused where it is safe (D15)
+  --acknowledge-unconfirmed  resume despite an earlier unconfirmed stop`;
 
 const BUILTIN_EXECUTORS: Record<string, () => Executor> = {
   fake: () => new FakeExecutor(),
@@ -45,25 +56,13 @@ export async function main(argv: string[], io: CliIo = defaultIo(), signal?: Abo
     return 2;
   }
   if (parsed.values.help) {
-    io.stdout(`${USAGE}\n`);
+    await io.stdout(`${USAGE}\n`);
     return 0;
   }
   const [command, scriptPath, ...rest] = parsed.positionals;
   if (command !== 'run' || scriptPath === undefined || rest.length > 0) {
     io.stderr(`${USAGE}\n`);
     return 2;
-  }
-
-  let args: unknown;
-  let permissionsConfig: PermissionsConfig | undefined;
-  try {
-    args = parsed.values.args === undefined ? undefined : await readJson(parsed.values.args, '--args');
-    if (parsed.values.permissions !== undefined) {
-      permissionsConfig = validatePermissionsConfig(await readJson(parsed.values.permissions, '--permissions'));
-    }
-  } catch (error) {
-    io.stdout(`${JSON.stringify({ error: { code: 'INVALID_ARGS', message: errorInfo(error).message } }, null, 2)}\n`);
-    return 1;
   }
 
   const executorIds = parsed.values.executor ?? [];
@@ -80,28 +79,55 @@ export async function main(argv: string[], io: CliIo = defaultIo(), signal?: Abo
     return 2;
   }
 
+  const events = parsed.values.events === true;
+  const output = new CliOutput((text) => io.stdout(text), events);
+  let options: Awaited<ReturnType<typeof readOptions>>;
+  try {
+    options = await readOptions(parsed.values);
+  } catch (error) {
+    return output.finish({ error: { code: 'INVALID_ARGS', message: errorInfo(error).message } }, 'failed', 1);
+  }
+
   if (executorIds.length === 0) io.stderr('dw: no --executor given, agents run on the fake executor\n');
   const ids = executorIds.length === 0 ? ['fake'] : [...new Set(executorIds)];
   const executors = ids.map((id) => (BUILTIN_EXECUTORS[id] as () => Executor)());
+  const runSignal = events
+    ? AbortSignal.any(signal === undefined ? [output.controller.signal] : [signal, output.controller.signal])
+    : signal;
+  let payload: object;
+  let status: RunStatus;
+  let exitCode: number;
   try {
+    let result: ReturnType<typeof prepareWorkflowResult>;
     const run = await runWorkflow({
       scriptPath,
-      args,
+      ...options,
       executors,
       defaultExecutor: ids[0] as string,
-      ...(permissionsConfig === undefined ? {} : { permissionsConfig }),
       ...(journalDir === undefined ? {} : { journalDir }),
       ...(resumeFrom === undefined ? {} : { resumeFrom }),
-      ...(signal === undefined ? {} : { signal }),
+      ...(events ? { onEvent: output.onEvent } : {}),
+      ...(runSignal === undefined ? {} : { signal: runSignal }),
+      validateResult(value) { result = prepareWorkflowResult(value); },
     });
-    io.stdout(`${JSON.stringify(run, null, 2)}\n`);
-    return 0;
+    const partialFailure = parsed.values['fail-on-agent-error'] === true
+      && (run.issues.length > 0 || run.agents.some((agent) => agent.status === 'error'));
+    status = 'completed';
+    exitCode = partialFailure ? 1 : 0;
+    payload = {
+      ...run,
+      result,
+      ...(partialFailure ? { status, error: { code: 'PARTIAL_FAILURE', message: 'an agent or combinator branch failed' } } : {}),
+    };
   } catch (error) {
-    io.stdout(`${JSON.stringify(describeFailure(error), null, 2)}\n`);
-    return 1;
+    status = error instanceof RunFailedError ? error.status : 'failed';
+    const reason: unknown = signal?.reason;
+    exitCode = status === 'aborted' && (reason === 130 || reason === 143) ? reason : 1;
+    payload = describeFailure(error);
   } finally {
     await Promise.all(executors.map((executor) => executor.close?.().catch(() => undefined)));
   }
+  return output.finish(payload, status, exitCode);
 }
 
 function parse(argv: string[]) {
@@ -112,11 +138,55 @@ function parse(argv: string[]) {
       args: { type: 'string' },
       executor: { type: 'string', multiple: true },
       permissions: { type: 'string' },
+      events: { type: 'boolean' },
+      budget: { type: 'string' },
+      concurrency: { type: 'string' },
+      cwd: { type: 'string' },
+      'timeout-ms': { type: 'string' },
+      'fail-on-agent-error': { type: 'boolean' },
       'journal-dir': { type: 'string' },
       resume: { type: 'string' },
+      'acknowledge-unconfirmed': { type: 'boolean' },
       help: { type: 'boolean', short: 'h' },
     },
   });
+}
+
+async function readOptions(values: ReturnType<typeof parse>['values']) {
+  const budget = positiveInteger(values.budget, '--budget');
+  const concurrency = positiveInteger(values.concurrency, '--concurrency');
+  const timeoutMs = positiveInteger(values['timeout-ms'], '--timeout-ms');
+  const cwd = values.cwd;
+  if (cwd !== undefined) {
+    const directory = cwd === '' ? undefined : await stat(cwd).catch(() => undefined);
+    if (!directory?.isDirectory()) throw new Error('--cwd must name an existing directory');
+  }
+  const acknowledgeUnconfirmed = values['acknowledge-unconfirmed'];
+  if (acknowledgeUnconfirmed && values.resume === undefined) throw new Error('--acknowledge-unconfirmed needs --resume');
+
+  const args = values.args === undefined ? undefined : await readJson(values.args, '--args');
+  let permissionsConfig: PermissionsConfig | undefined;
+  if (values.permissions !== undefined) {
+    permissionsConfig = validatePermissionsConfig(await readJson(values.permissions, '--permissions'));
+  }
+  return {
+    args,
+    ...(permissionsConfig === undefined ? {} : { permissionsConfig }),
+    ...(budget === undefined ? {} : { budget }),
+    ...(concurrency === undefined ? {} : { concurrency }),
+    ...(cwd === undefined ? {} : { cwd }),
+    ...(timeoutMs === undefined ? {} : { timeoutMs }),
+    ...(acknowledgeUnconfirmed === undefined ? {} : { acknowledgeUnconfirmed }),
+  };
+}
+
+function positiveInteger(value: string | undefined, flag: string): number | undefined {
+  if (value === undefined) return undefined;
+  const parsed = Number(value);
+  if (!/^\d+$/.test(value) || !Number.isSafeInteger(parsed) || parsed < 1) {
+    throw new Error(`${flag} must be a positive integer`);
+  }
+  return parsed;
 }
 
 /** `--args` and `--permissions` take inline JSON, or @path to a JSON file. */
@@ -129,18 +199,21 @@ async function readJson(value: string, flag: string): Promise<unknown> {
   }
 }
 
-function describeFailure(error: unknown): unknown {
+function describeFailure(error: unknown): object {
   if (error instanceof ScriptLoadError) {
     return { error: { code: error.code, message: error.message, issues: error.issues } };
   }
   if (error instanceof RunFailedError) {
     return {
       runId: error.runId,
+      executionId: error.executionId,
       status: error.status,
       error: { code: error.code, message: error.message, ...(error.scriptStack ? { stack: error.scriptStack } : {}) },
       usage: error.usage,
       logs: error.logs,
       agents: error.agents,
+      issues: error.issues,
+      racyScopes: error.racyScopes,
     };
   }
   if (error instanceof WorkflowError) return { error: { code: error.code, message: error.message } };
@@ -149,7 +222,9 @@ function describeFailure(error: unknown): unknown {
 
 function defaultIo(): CliIo {
   return {
-    stdout: (text) => process.stdout.write(text),
+    stdout: (text) => new Promise<void>((resolve, reject) => {
+      process.stdout.write(text, (error) => { if (error) reject(error); else resolve(); });
+    }),
     stderr: (text) => process.stderr.write(text),
   };
 }
@@ -165,6 +240,8 @@ function isEntryPoint(): boolean {
 }
 
 if (isEntryPoint()) {
+  // The stream can also emit an error after notifying the write callback.
+  process.stdout.on('error', () => {});
   // A script promise nobody handles must not crash the CLI.
   process.on('unhandledRejection', (reason) => {
     process.stderr.write(`dw: unhandled rejection in the workflow: ${errorInfo(reason).message}\n`);
@@ -173,11 +250,11 @@ if (isEntryPoint()) {
   let signalExitCode: number | undefined;
   const interrupt = () => {
     signalExitCode = 130;
-    controller.abort();
+    controller.abort(signalExitCode);
   };
   const terminate = () => {
     signalExitCode = 143;
-    controller.abort();
+    controller.abort(signalExitCode);
   };
   process.once('SIGINT', interrupt);
   process.once('SIGTERM', terminate);

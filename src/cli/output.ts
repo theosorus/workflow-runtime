@@ -1,0 +1,57 @@
+import { errorInfo } from '../errors.js';
+import type { RunEvent, RunStatus } from '../events/types.js';
+
+const VERSION = 1;
+const MAX_PENDING_EVENT_BYTES = 1024 * 1024;
+
+/** Serializes writes in event order and bounds the queue while the consumer is slow. */
+export class CliOutput {
+  readonly controller = new AbortController();
+  private tail = Promise.resolve();
+  private pendingBytes = 0;
+  private failure: string | undefined;
+  private pipeFailed = false;
+
+  constructor(private readonly stdout: (text: string) => unknown, private readonly events: boolean) {}
+
+  readonly onEvent = (event: RunEvent): void => {
+    if (this.failure !== undefined) return;
+    try {
+      const line = `${JSON.stringify({ version: VERSION, ...event })}\n`;
+      const bytes = Buffer.byteLength(line);
+      if (this.pendingBytes + bytes > MAX_PENDING_EVENT_BYTES) {
+        this.fail('the event output queue exceeded 1 MiB');
+        return;
+      }
+      this.pendingBytes += bytes;
+      this.tail = this.tail.then(async () => {
+        try {
+          if (!this.pipeFailed) await this.stdout(line);
+        } catch (error) {
+          this.pipeFailed = true;
+          this.fail(errorInfo(error).message);
+        } finally {
+          this.pendingBytes -= bytes;
+        }
+      });
+    } catch (error) {
+      this.fail(errorInfo(error).message);
+    }
+  };
+
+  async finish(payload: object, status: RunStatus, exitCode: number): Promise<number> {
+    await this.tail;
+    if (this.failure !== undefined) {
+      payload = { ...payload, error: { code: 'EVENT_OUTPUT_FAILED', message: this.failure } };
+      exitCode = 1;
+    }
+    const data = this.events ? { ...payload, version: VERSION, type: 'run.result', status, exitCode } : payload;
+    await this.stdout(`${JSON.stringify(data, null, this.events ? undefined : 2)}\n`);
+    return exitCode;
+  }
+
+  private fail(message: string): void {
+    this.failure ??= message;
+    this.controller.abort(new Error(message));
+  }
+}
