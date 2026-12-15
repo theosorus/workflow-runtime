@@ -1,33 +1,74 @@
 # Harnais de la V1
 
-Trois harnais seulement : Claude Code, Codex, OpenCode (D4). Chacun sera branché par un adaptateur (contrat : `open-questions.md`, Q4).
+Trois harnais seulement : Claude Code, Codex, OpenCode (D4). Claude Code et OpenCode sont branchés en premier (D18), par leurs SDK. Le contrat commun (Q4) est décrit dans `architecture.md`, section "Contrat Executor".
 
-## SDK candidats
+Tout ce qui suit a été vérifié le 2026-12-15, sauf mention contraire : versions avec `npm view`, options dans les fichiers `.d.ts` installés, comportement d'OpenCode dans le bundle JavaScript du binaire installé (lu avec `strings`, jamais recopié), essais réels en fin de document.
 
-Vérifié sur npm le 2026-12-15 :
+## Versions
 
-| Harnais | Paquet | Version | Dépôt |
-| --- | --- | --- | --- |
-| Claude Code | `@anthropic-ai/claude-agent-sdk` | 0.3.347 | github.com/anthropics/claude-agent-sdk-typescript |
-| Codex | `@openai/codex-sdk` | 0.177.4 | github.com/openai/codex |
-| OpenCode | `@opencode-ai/sdk` | 1.19.6 | non indiqué dans les métadonnées npm |
+| Harnais | Paquet | Version installée | Publiée le | CLI local |
+| --- | --- | --- | --- | --- |
+| Claude Code | `@anthropic-ai/claude-agent-sdk` | 0.3.348 | 2026-12-15 | `claude` 2.1.348 |
+| OpenCode | `@opencode-ai/sdk` | 1.19.6 | 2026-11-17 | `opencode` 1.18.31 (Homebrew) |
+| Codex | `@openai/codex-sdk` | 0.177.4 (non installé, D18) | | |
 
-Autre voie pour chacun : piloter le CLI en mode non interactif. C'est le choix de `@fish59fish/dynamic-workflows` (`claude -p --output-format stream-json`, `codex exec --json`, un processus par agent, usage connu seulement à la fin). Sa propre doc cite le Claude Agent SDK et le Codex App Server comme surfaces plus riches (événements en streaming, reprise de session) ; le Codex App Server reste à vérifier de notre côté. Le budget strict (D7) et le flux d'activité en direct poussent vers les SDK.
+- Le Claude Agent SDK embarque son propre binaire Claude Code dans un paquet optionnel par plateforme (`@anthropic-ai/claude-agent-sdk-darwin-arm64`, 327 Mo décompressé) ; l'adaptateur l'utilise par défaut, `pathToClaudeCodeExecutable` permet de prendre un autre binaire. Ses dépendances pairs (`zod` ^4, `@anthropic-ai/sdk` >= 0.93.0, `@modelcontextprotocol/sdk` ^1.29) sont installées par npm : `zod` 4.6.7, `@anthropic-ai/sdk` 1.21.0, `@modelcontextprotocol/sdk` 1.32.2. D'après son README, l'entrée principale les embarque ; l'adaptateur n'en importe que des types.
+- `@opencode-ai/sdk` dépend de `cross-spawn` 7.0.6, qui a trois alertes critiques `npm audit`, toutes propres à Windows (injection de commande ou d'argument). L'adaptateur n'utilise pas le lanceur du SDK (il lance `opencode serve` avec `node:child_process`).
+- Les deux SDK sont chargés à la demande (`import()` au premier agent) : le runtime démarre sans eux.
 
-## À vérifier pour chaque harnais
+### SDK OpenCode 1.19.6 contre CLI 1.18.31
 
-Ces points décident de ce que l'adaptateur doit compenser :
+Le client utilisé est `@opencode-ai/sdk/v2` : le client v1 (racine du paquet) n'a ni `format` ni `structured`. Vérification de compatibilité, sans appel de modèle :
 
-- sortie structurée native (sinon le runtime valide et relance) ;
-- choix du modèle, et liste des modèles disponibles ;
-- endpoint personnalisé et modèles locaux ;
-- modèle de permissions (outils autorisés, modes de sandbox, approbations) et ce qui ne se traduit pas ;
-- serveurs MCP ;
-- skills ;
-- usage en tokens : remonté en streaming, ou seulement à la fin ;
-- arrêt propre d'un agent en cours ;
-- répertoire de travail et worktrees ;
-- authentification : clé API ou session du CLI.
+- `opencode serve` (1.18.31) sert sa spécification OpenAPI sur `/doc`. Ses 162 chemins sont exactement les 162 URL du client v2, et ses 89 types d'événements sont exactement ceux du SDK.
+- Les corps de `POST /session` (`permission`) et `POST /session/{id}/prompt_async` (`format`, `variant`, `model`, `agent`, `tools`) sont identiques des deux côtés ; les champs lus (`AssistantMessage`, `ToolPart`, `StepFinishPart`, `TextPart`) aussi.
+- Les tests de `tests/executor/opencode-sdk.test.ts` font passer le vrai client v2 sur un `fetch` simulé : chemins, paramètre `directory`, corps et en-tête d'authentification.
+
+Un défaut du serveur 1.18.31 trouvé pendant l'essai réel : `GET /session/{id}/message` échoue ("Expected OutputFormatJsonSchema, got {...}") dès qu'un message utilisateur porte un `format` json_schema. L'adaptateur relit alors un par un (`GET /session/{id}/message/{messageID}`) les messages de l'assistant annoncés par les événements.
+
+## Ce que chaque SDK permet, et ce que l'adaptateur en fait
+
+| Besoin | Claude Code (Agent SDK) | OpenCode (SDK v2 + serveur) |
+| --- | --- | --- |
+| Processus | Un `query()` par agent : un processus Claude Code, une session. | Un serveur `opencode serve` par exécuteur (port libre en boucle locale, mot de passe aléatoire `OPENCODE_SERVER_PASSWORD`, authentification basique), ou un serveur existant (`baseUrl`). Une session par agent. |
+| Modèle | `Options.model`, alias acceptés (`haiku` a donné `claude-haiku-5-5`). Sans modèle : celui du CLI. | `provider/model` (sinon le runtime refuse l'appel avant de le lancer). Sans modèle : `config.model`, sinon la première entrée valide de la liste récente du TUI (`~/.local/state/opencode/model.json`), sinon le meilleur modèle du premier fournisseur (bundle, `Provider.defaultModel`). |
+| Effort | `Options.effort` (`low` à `max`). Un effort entier n'est pas une option : ignoré, avec un avis. | Variante du modèle (`variant`) si le modèle la déclare (`config.providers`, champ `variants`). Sans modèle explicite, le modèle n'est pas connu avant l'appel : ignoré, avec un avis. |
+| Répertoire | `Options.cwd`. | Paramètre `directory` de chaque requête (une instance OpenCode par dossier, worktrees compris). |
+| Sortie structurée | Native : `outputFormat: { type: 'json_schema', schema }`, résultat `structured_output`, échec `error_max_structured_output_retries`. | Native : `format: { type: 'json_schema', schema, retryCount }` (2 par défaut d'après le bundle ; l'adaptateur passe 4), résultat `AssistantMessage.structured`, échec `StructuredOutputError`. |
+| Écriture (`mode: 'write'`) | `permissionMode: 'acceptEdits'`, comme les agents des workflows de Claude Code. Les réglages de l'utilisateur s'appliquent. | Règles de l'agent OpenCode (par défaut `build`) inchangées. |
+| Lecture seule | Garantie au niveau des outils : `Options.tools` ne garde que Read, Grep, Glob, WebFetch, WebSearch ; Edit, Write, NotebookEdit, Bash, PowerShell sont aussi dans `disallowedTools` ; `strictMcpConfig` avec `mcpServers: {}` retire tout outil MCP. `permissionMode: 'default'`. | Garantie par les règles de session : `*` refusé, puis read, grep, glob, list, webfetch, websearch permis (sauf si l'agent les désactive lui-même), puis les règles propres de l'agent pour ces outils et pour `external_directory` (un `.env` qui demande une approbation continue de la demander). |
+| Listes d'outils | `allow` : `Options.tools` (outils intégrés) et `allowedTools` (pré-approbation) ; `deny` : `disallowedTools`. | `allow` : `*` refusé puis les outils listés permis ; `deny` : une règle de refus par outil. |
+| Demandes d'approbation | Pas de `canUseTool` : toute demande est refusée (doc de `SDKPermissionDeniedMessage`). | `permission.asked` et `permission.v2.asked` reçoivent un refus, `question.asked` aussi ; les outils `question`, `plan_enter`, `plan_exit` sont retirés. |
+| Arrêt | `Options.abortController`, puis `Query.close()`. | `session.abort`, puis 5 s pour relire ce que l'agent a dépensé. |
+| Usage en direct | `includePartialMessages` : `message_start` et `message_delta` (usage cumulé par message API, dédoublonné par identifiant). | Événements `message.updated` : jetons et coût de chaque message de l'assistant, sous-sessions comprises. |
+| Usage final | `result.modelUsage` (tous les appels de modèle, sous-agents compris) et `total_cost_usd`. | Somme des messages de l'assistant de la session et de ses sous-sessions (`session.children`). Sortie = `output` + `reasoning` (OpenCode les sépare : `visibleOutputTokens` et `reasoningTokens` dans le bundle). |
+| Activité | Blocs `text` et `tool_use` des messages de l'assistant, blocs `tool_result` des messages utilisateur ; `parent_tool_use_id` pour les sous-agents. | `message.part.updated` : partie texte terminée, partie outil (en cours, terminée, en erreur), partie `retry` ; `session.status` de type `retry`. |
+| Limite d'usage | `rate_limit_event` (`status: 'rejected'`, `resetsAt`), erreur `rate_limit` d'un message, `api_error_status` 429, `api_retry` avec `usage_limit`. | `APIError` de statut 429, avec `Retry-After`. |
+| Autres erreurs | `authentication_failed` et voisins, `billing_error`, `model_not_found`, `overloaded`, `server_error`, `max_output_tokens`, `prompt_too_long`. | `ProviderAuthError`, `APIError` (401, 402, 404, 5xx), `ContextOverflowError`, `ContentFilterError`, `MessageOutputLengthError`, `MessageAbortedError`. |
+| `agentType` | `Options.agent` (agent des réglages ou des plugins) ; refusé si absent de la liste `agents` du message `init`. | Agent OpenCode (`build`, `plan`, `explore` ou un agent de l'utilisateur) ; refusé s'il n'est pas dans `app.agents`. |
+| Endpoint personnalisé | Variables d'environnement : l'option `env` de l'adaptateur s'ajoute à celles du runtime (`ANTHROPIC_BASE_URL`, `ANTHROPIC_AUTH_TOKEN`...). Sans option, le processus hérite de l'environnement tel quel ; rien n'est retiré. | Configuration de fournisseur : l'option `config` part dans `OPENCODE_CONFIG_CONTENT`, fusionnée en dernier sur la configuration de l'utilisateur (texte d'aide du bundle), par exemple `provider.<id>.options.baseURL`. L'option `env` s'ajoute à l'environnement du serveur. |
+| Authentification | Session du CLI (`claude auth status`, connexion claude.ai) ou `ANTHROPIC_API_KEY`. | Identifiants de `~/.local/share/opencode/auth.json` (`opencode providers list`). |
+| MCP, skills | Chargés depuis les réglages de l'utilisateur ; le runtime ne sait pas encore en donner à un agent (capacités `mcp` et `skills` à `false`). | Idem. |
+
+## Trous connus
+
+- **Claude Code.** Les restrictions de lecture seule s’appliquent aux outils de l’agent. Les hooks chargés depuis les réglages peuvent encore écrire. Le runtime signale cette limite avec `permission.gap` et classe l’appel comme écrivain pour D15. L’adaptateur lit `SDKRateLimitInfo.resetsAt` en secondes, par analogie avec `api_retry.usage_limit.resets_at`. [Réglages et hooks du SDK](https://platform.claude.com/cookbook/claude-agent-sdk-01-the-chief-of-staff-agent)
+- **OpenCode.** Sans flux d’événements et avec un schéma, le défaut de lecture décrit plus haut produit une erreur `HARNESS`. Sans modèle connu, la variante d’effort est ignorée. Le CLI ferme le serveur qu’il a lancé après un arrêt géré, dont `SIGINT` ou `SIGTERM`. Une application qui utilise directement l’adaptateur appelle `close()` pour libérer le serveur. Les outils MCP de l’utilisateur sont retirés en lecture seule et gardés en écriture.
+- **Les deux** : la sortie structurée se vérifie de nouveau dans le runtime (ajv). Le nom des outils vient du vocabulaire abstrait du runtime ou du harnais (voir `architecture.md`) ; ce qui ne se traduit pas exactement produit un `permission.gap`.
+
+## Essais réels du 2026-12-15
+
+Scripts : `scripts/smoke-claude-code.ts`, `scripts/smoke-opencode.ts`, `scripts/smoke-opencode-workflow.ts` (`npm run smoke:...`). Chacun vérifie d'abord que le harnais est installé et authentifié, sinon il s'arrête sans rien lancer.
+
+- **Claude Code, un agent** (modèle `haiku`, lecture seule, avec schema) : résultat `{ word: 'pong' }`, modèle `claude-haiku-5-5`, 5,4 s, usage entrée 2, sortie 52, écriture de cache 5 290, coût 0,0011 USD. Activité : l'appel de l'outil de sortie structurée et son résultat, et un avis "proche de la limite d'usage" (`rate_limit_event` `allowed_warning`). Le script tournait dans une session Claude Code : il retire de l'environnement du processus lancé les variables propres à la session englobante (`CLAUDE_CODE_SESSION_ID`, socket de messagerie...).
+- **OpenCode, un agent** (modèle par défaut, lecture seule) : OpenCode a choisi `openai/gpt-5.6-terra` (liste récente du TUI, aucun `model` configuré), dont la clé est refusée par OpenAI (401). L'adaptateur rend une erreur `AUTH`, 0 jeton dépensé. Lancé une fois, comme prévu ; non relancé.
+- **OpenCode, mini-workflow** (`scripts/fixtures/mini-pipeline.workflow.js` : pipeline de 2 étapes sur 2 items, lecture seule, la 2e étape avec schema), sur `opencode/big-pickle`, modèle gratuit d'OpenCode Zen (coût 0) choisi parce que le modèle par défaut est inutilisable. Les deux premiers essais ont échoué à l'étape 2 et ont mis au jour deux défauts, corrigés : la liste des messages illisible (ci-dessus), puis l'outil `StructuredOutput` d'OpenCode retiré par la règle `*` de la lecture seule (il est ajouté après la résolution des outils puis filtré par les règles de session ; il est désormais permis explicitement). Troisième essai : 4 agents réussis en 7,9 s, résultat `[{ word: 'grapple', letters: 7 }, { word: 'giver', letters: 5 }]`, usage entrée 65 355, sortie 353, coût 0 ; l'étape 2 de `river` a fini avant celle d'`apple`. Reprise à l'identique : génération 1, 4 agents sur 4 servis depuis le journal, 15 ms, 0 jeton, même résultat.
+
+Le 2026-12-16, après la revue, le mini-workflow sur `opencode/big-pickle` a de nouveau exécuté les quatre agents pour 0 USD. La reprise a rendu le même résultat avec quatre réponses en cache et zéro jeton.
+
+## Codex
+
+Pas encore branché (D18). Points à reprendre de la même façon : sortie structurée (`--output-schema` en CLI d'après `@fish59fish/dynamic-workflows`), modes de sandbox pour la lecture seule, usage en streaming du SDK, endpoint personnalisé.
 
 ## Hors V1
 

@@ -1,0 +1,590 @@
+import { WorkflowError, errorInfo, type ErrorInfo } from '../errors.js';
+import type { AgentCallRef, HarnessInfo, WorktreeOutcome } from '../events/types.js';
+import { planCall } from '../executor/permissions.js';
+import {
+  addUsage,
+  emptyUsage,
+  normalizeUsage,
+  subtractUsage,
+  type AgentActivity,
+  type AgentRequest,
+  type AgentResult,
+  type CallPlan,
+  type Executor,
+  type ExecutorContext,
+  type Usage,
+} from '../executor/types.js';
+import type { JournalCall, JournalCallContent, JournalOutcome, RerunInfo } from '../journal/types.js';
+import { toHost } from '../vm/marshal.js';
+import type { AgentRecord, RunContext, WorkflowInstance } from './context.js';
+import { canonicalJson, sha256 } from './hash.js';
+import { defaultLabel, parseAgentOptions, type AgentOptions } from './options.js';
+import {
+  MAX_STRUCTURED_OUTPUT_FAILURES,
+  compileSchema,
+  extractJson,
+  structuredOutputPrompt,
+  structuredRetryPrompt,
+  type CompiledSchema,
+} from './schema.js';
+import type { Scope } from './scope.js';
+import type { Worktree } from './worktree.js';
+
+interface PreparedCall {
+  run: RunContext;
+  scope: Scope;
+  prompt: string;
+  options: AgentOptions;
+  executor: Executor;
+  model: string | undefined;
+  schema: CompiledSchema | undefined;
+  canWrite: boolean;
+  /** The executor's translation of the permissions (gaps, read-only guarantee). */
+  plan: CallPlan;
+  ref: AgentCallRef;
+  journalCall: JournalCall;
+  record: AgentRecord;
+  /** Resumed run: why the call runs again, and the saved result it replaces. */
+  rerun: RerunInfo | undefined;
+  previous: { value: unknown } | undefined;
+}
+
+type LiveResult =
+  | { status: 'ok'; value: unknown }
+  | { status: 'skipped' }
+  | { status: 'error'; error: ErrorInfo; thrown: boolean; retryable?: boolean; resetsAt?: number };
+
+interface Progress {
+  attempts: number;
+  worktree: WorktreeOutcome | undefined;
+  harness: HarnessInfo | undefined;
+}
+
+/**
+ * agent(prompt, opts). The synchronous part (validation, authorization, caps,
+ * scope registration) runs in call order; the call then goes through the
+ * journal, the concurrency semaphore and the executor.
+ *
+ * Returns the text, the validated structured object, or null (skipped, or
+ * terminal error). Throws for misuse, caps, budget, invalid schema, missing
+ * capability, and structured output that never matched.
+ */
+export async function runAgent(
+  run: RunContext,
+  instance: WorkflowInstance,
+  scope: Scope,
+  prompt: unknown,
+  rawOptions: unknown,
+): Promise<unknown> {
+  if (typeof prompt !== 'string') {
+    throw new WorkflowError('INVALID_ARGUMENT', 'agent() expects a prompt string as its first argument', { kind: 'TypeError' });
+  }
+  const options = parseAgentOptions(toHost(rawOptions));
+
+  const executorId = options.dw.executor ?? run.defaultExecutor;
+  if (executorId === undefined) {
+    throw new WorkflowError('NO_EXECUTOR', 'no executor for this agent: set agent({ dw: { executor } }) or the run defaultExecutor');
+  }
+  const executor = run.executors.get(executorId);
+  if (!executor) {
+    const known = run.executors.ids().join(', ') || 'none';
+    throw new WorkflowError('UNKNOWN_EXECUTOR', `unknown executor "${executorId}" (registered: ${known})`);
+  }
+  const model = run.authorizer.authorize(executorId, options.model);
+  if (options.agentType !== undefined && !executor.capabilities.agentType) {
+    throw new WorkflowError('CAPABILITY', `executor "${executorId}" cannot run agentType "${options.agentType}"`);
+  }
+  const schema = options.schema === undefined ? undefined : compileSchema(options.schema);
+  // The executor translates the permissions (D6) and may refuse the call.
+  const plan = planCall(executor, {
+    permissions: options.dw.permissions,
+    ...(model === undefined ? {} : { model }),
+    ...(options.effort === undefined ? {} : { effort: options.effort }),
+    ...(options.agentType === undefined ? {} : { agentType: options.agentType }),
+    ...(schema === undefined ? {} : { schema: schema.schema }),
+  });
+  const writer = !plan.readOnly;
+
+  run.checkAgentCap();
+  run.checkBudget();
+  run.agentCount++;
+  const seq = run.callSeq++;
+  const callId = `a${seq}`;
+
+  const content: JournalCallContent = {
+    prompt,
+    executor: executorId,
+    protocolVersion: executor.protocolVersion,
+    permissions: options.dw.permissions,
+    ...(model === undefined ? {} : { model }),
+    ...(options.effort === undefined ? {} : { effort: options.effort }),
+    ...(schema === undefined ? {} : { schema: schema.schema }),
+    ...(options.isolation === undefined ? {} : { isolation: options.isolation }),
+    ...(options.agentType === undefined ? {} : { agentType: options.agentType }),
+  };
+  const contentHash = sha256(canonicalJson(content));
+  const { index, slot, occurrence } = scope.registerCall(contentHash);
+  if (scope.noteIssue(run.epoch)) run.markRacy(scope.path);
+
+  const label = options.label ?? defaultLabel(prompt);
+  const phase = options.phase ?? instance.currentPhase;
+  const ref: AgentCallRef = {
+    callId,
+    path: scope.path,
+    index,
+    slot,
+    label,
+    executor: executorId,
+    ...(phase === undefined ? {} : { phase }),
+    ...(model === undefined ? {} : { model }),
+  };
+  const journalCall: JournalCall = {
+    runId: run.runId,
+    callId,
+    seq,
+    identity: { path: scope.path, contentHash, occurrence, key: `${scope.path}|${contentHash}#${occurrence}` },
+    path: scope.path,
+    index,
+    slot,
+    canWrite: writer,
+    freshInputs: scope.hasFreshInputs(),
+    content,
+    label,
+    ...(phase === undefined ? {} : { phase }),
+  };
+  const record: AgentRecord = {
+    callId,
+    seq,
+    path: scope.path,
+    index,
+    slot,
+    label,
+    executor: executorId,
+    status: 'running',
+    canWrite: writer,
+    attempts: 0,
+    usage: emptyUsage(),
+    durationMs: 0,
+    ...(phase === undefined ? {} : { phase }),
+    ...(model === undefined ? {} : { model }),
+  };
+  run.agents.push(record);
+
+  const decision = await run.journal.begin(journalCall);
+  if (run.stopped) {
+    record.status = 'error';
+    record.error = abortedResult().error;
+    return null;
+  }
+  if (decision.kind === 'hit') {
+    const { value, source, usage } = decision.outcome;
+    record.status = 'cached';
+    if (source) record.source = source;
+    run.events.emit({
+      type: 'agent.cached',
+      call: ref,
+      ...(source === undefined ? {} : { source }),
+      ...(usage === undefined ? {} : { originalUsage: usage }),
+    });
+    return value;
+  }
+  if (decision.rerun) record.rerun = decision.rerun;
+
+  return executeLive({
+    run,
+    scope,
+    prompt,
+    options,
+    executor,
+    model,
+    schema,
+    canWrite: writer,
+    plan,
+    ref,
+    journalCall,
+    record,
+    rerun: decision.rerun,
+    previous: decision.previous,
+  });
+}
+
+async function executeLive(call: PreparedCall): Promise<unknown> {
+  // Busy until the outcome is recorded: the journal must not declare a saved
+  // call removed while a live agent can still lead the script to it.
+  call.run.enterBusy();
+  try {
+    return await executeLiveBusy(call);
+  } finally {
+    call.run.leaveBusy();
+  }
+}
+
+async function executeLiveBusy(call: PreparedCall): Promise<unknown> {
+  const { run, scope, record } = call;
+  const startedAt = Date.now();
+  const usage = emptyUsage();
+  const progress: Progress = { attempts: 0, worktree: undefined, harness: undefined };
+  let result: LiveResult;
+
+  scope.inFlight++;
+  try {
+    await run.semaphore.acquire();
+    try {
+      result = await runInSlot(call, usage, progress);
+    } finally {
+      run.semaphore.release();
+    }
+  } finally {
+    scope.inFlight--;
+    run.epoch++;
+  }
+  // Discard even a successful reply from an executor that finished after cancellation.
+  if (run.stopped) result = abortedResult();
+  const interrupted = run.stopped ? { interrupted: true } : {};
+
+  const durationMs = Date.now() - startedAt;
+  record.attempts = progress.attempts;
+  record.usage = usage;
+  record.durationMs = durationMs;
+  if (progress.worktree) record.worktree = progress.worktree;
+  if (progress.harness) record.harness = progress.harness;
+  const worktree = progress.worktree ? { worktree: progress.worktree } : {};
+  const harness = progress.harness ? { harness: progress.harness } : {};
+
+  let outcome: JournalOutcome;
+  if (result.status === 'ok') {
+    record.status = 'ok';
+    outcome = { status: 'ok', value: result.value, usage, attempts: progress.attempts };
+    noteFreshResult(call, result.value);
+    run.events.emit({ type: 'agent.end', call: call.ref, status: 'ok', attempts: progress.attempts, usage, durationMs, ...worktree, ...harness });
+  } else if (result.status === 'skipped') {
+    record.status = 'skipped';
+    outcome = { status: 'skipped', value: null, usage, attempts: progress.attempts, ...interrupted };
+    noteFreshResult(call, null);
+    run.events.emit({ type: 'agent.end', call: call.ref, status: 'skipped', attempts: progress.attempts, usage, durationMs, ...worktree, ...harness });
+  } else {
+    record.status = 'error';
+    record.error = result.error;
+    outcome = {
+      status: 'error',
+      value: null,
+      usage,
+      attempts: progress.attempts,
+      error: { message: result.error.message, ...(result.error.code === undefined ? {} : { code: result.error.code }) },
+      ...interrupted,
+    };
+    noteFreshResult(call, null);
+    run.events.emit({
+      type: 'agent.error',
+      call: call.ref,
+      error: result.error,
+      thrown: result.thrown,
+      ...(result.retryable === undefined ? {} : { retryable: result.retryable }),
+      ...(result.resetsAt === undefined ? {} : { resetsAt: result.resetsAt }),
+      attempts: progress.attempts,
+      usage,
+      durationMs,
+      ...worktree,
+      ...harness,
+    });
+  }
+  try {
+    await run.journal.record(call.journalCall, outcome);
+  } catch (error) {
+    // The result cannot be kept: a resume would not know the call finished.
+    run.fail(journalFailure(error, 'cannot record the result of an agent'));
+  }
+
+  if (result.status === 'ok') return result.value;
+  if (result.status === 'error' && result.thrown) {
+    throw new WorkflowError((result.error.code ?? 'SCRIPT_ERROR') as WorkflowError['code'], result.error.message, {
+      name: result.error.name,
+      kind: result.error.kind,
+    });
+  }
+  return null;
+}
+
+/** Everything that happens while the agent holds a concurrency slot. Never throws. */
+async function runInSlot(call: PreparedCall, usage: Usage, progress: Progress): Promise<LiveResult> {
+  const { run, options } = call;
+  let worktree: Worktree | undefined;
+  if (run.signal.aborted) return abortedResult();
+  try {
+    // The call may have waited for a slot while other agents spent the budget.
+    run.checkBudget();
+    if (options.isolation === 'worktree') worktree = await run.worktrees.create(run.cwd);
+    if (run.signal.aborted) return abortedResult();
+    const cwd = worktree?.cwd ?? run.cwd;
+    const permissions = options.dw.permissions;
+    for (const gap of call.plan.gaps) {
+      run.events.emit({
+        type: 'permission.gap',
+        call: call.ref,
+        gap: gap.kind,
+        requested: permissions,
+        message: gap.message,
+        ...(gap.tools === undefined ? {} : { tools: [...gap.tools] }),
+      });
+    }
+    if (run.journal.start) {
+      // Durably recorded as started before it can have any effect (D15:
+      // a writer that never recorded its result is unfinished on resume).
+      try {
+        await run.journal.start(call.journalCall);
+      } catch (error) {
+        if (!run.stopped) run.fail(journalFailure(error, 'cannot record that an agent starts'));
+        return abortedResult();
+      }
+    }
+    if (run.signal.aborted) return abortedResult();
+    run.checkBudget();
+    run.events.emit({
+      type: 'agent.start',
+      call: call.ref,
+      permissions,
+      canWrite: call.canWrite,
+      cwd,
+      ...(options.effort === undefined ? {} : { effort: options.effort }),
+      ...(options.isolation === undefined ? {} : { isolation: options.isolation }),
+      ...(options.agentType === undefined ? {} : { agentType: options.agentType }),
+      ...(call.rerun === undefined ? {} : { rerun: call.rerun }),
+    });
+    if (run.signal.aborted) return abortedResult();
+    return await attemptLoop(call, cwd, usage, progress);
+  } catch (error) {
+    return { status: 'error', error: errorInfo(error), thrown: true };
+  } finally {
+    if (worktree) {
+      const { kept } = await run.worktrees.release(worktree);
+      progress.worktree = { path: worktree.path, kept };
+    }
+  }
+}
+
+/**
+ * Runs the executor. With a schema and an executor without native
+ * structured output, validates the answer and relaunches with the error
+ * message, up to MAX_STRUCTURED_OUTPUT_FAILURES failures, then throws.
+ */
+async function attemptLoop(call: PreparedCall, cwd: string, usage: Usage, progress: Progress): Promise<LiveResult> {
+  const { run, executor, schema, options } = call;
+  const native = executor.capabilities.structuredOutput === 'native';
+  const firstPrompt = schema && !native ? structuredOutputPrompt(call.prompt, schema.schema) : call.prompt;
+  let prompt = firstPrompt;
+  let failures = 0;
+
+  for (let attempt = 1; ; attempt++) {
+    progress.attempts = attempt;
+    const request: AgentRequest = {
+      prompt,
+      cwd,
+      permissions: options.dw.permissions,
+      label: call.ref.label,
+      signal: run.signal,
+      ...(call.model === undefined ? {} : { model: call.model }),
+      ...(options.effort === undefined ? {} : { effort: options.effort }),
+      ...(schema === undefined ? {} : { schema: schema.schema }),
+      ...(options.agentType === undefined ? {} : { agentType: options.agentType }),
+      ...(call.ref.phase === undefined ? {} : { phase: call.ref.phase }),
+    };
+    const result = await runAttempt(call, request, attempt, usage);
+    if (result.model !== undefined || result.session !== undefined) {
+      progress.harness = {
+        ...(result.model === undefined ? {} : { model: result.model }),
+        ...(result.session === undefined ? {} : { session: result.session }),
+      };
+    }
+
+    if (result.status === 'skipped') return { status: 'skipped' };
+    const code = result.error?.code;
+    if (result.status === 'error' && (code === CAPABILITY_ERROR_CODE || code === STRUCTURED_OUTPUT_ERROR_CODE)) {
+      // The executor found out at run time that it cannot do what was asked
+      // (an unknown agentType), or the harness's own structured output
+      // retries ran out: a script error, not a null, as in Claude Code.
+      return {
+        status: 'error',
+        thrown: true,
+        error: { name: 'Error', message: result.error?.message ?? code, code, kind: 'Error' },
+      };
+    }
+    if (result.status === 'error') {
+      return {
+        status: 'error',
+        thrown: false,
+        error: { name: 'AgentError', message: result.error?.message ?? 'the agent failed', code: code ?? 'AGENT_ERROR', kind: 'Error' },
+        ...(typeof result.error?.retryable === 'boolean' ? { retryable: result.error.retryable } : {}),
+        ...(typeof result.error?.resetsAt === 'number' && Number.isFinite(result.error.resetsAt) ? { resetsAt: result.error.resetsAt } : {}),
+      };
+    }
+    if (!schema) return { status: 'ok', value: result.text ?? '' };
+
+    const candidate = native
+      ? result.structured === undefined
+        ? { found: false as const }
+        : { found: true as const, value: result.structured }
+      : result.structured !== undefined
+        ? { found: true as const, value: result.structured }
+        : extractJson(result.text);
+    let problem: string;
+    if (!candidate.found) {
+      problem = native ? 'the agent completed without structured output' : 'no JSON object found in the answer';
+    } else {
+      const check = schema.validate(candidate.value);
+      if (check.valid) return { status: 'ok', value: candidate.value };
+      problem = check.error;
+    }
+
+    failures++;
+    if (native) {
+      return structuredFailure(`agent({schema}): executor "${executor.id}" returned no valid structured output: ${problem}`);
+    }
+    if (failures >= MAX_STRUCTURED_OUTPUT_FAILURES) {
+      return structuredFailure(`agent({schema}): structured output retry cap (${MAX_STRUCTURED_OUTPUT_FAILURES}) exceeded, last error: ${problem}`);
+    }
+    if (run.signal.aborted) {
+      return { status: 'error', thrown: false, error: { name: 'AgentError', message: 'aborted', code: 'ABORTED', kind: 'Error' } };
+    }
+    prompt = structuredRetryPrompt(firstPrompt, problem, result.text);
+  }
+}
+
+/**
+ * One executor call. Streamed usage (ctx.onUsage) is counted at once, in the
+ * agent's and the run's usage, so the budget sees it; the final usage of the
+ * result then replaces it. Activity and usage reported after run() returned
+ * are ignored.
+ */
+async function runAttempt(call: PreparedCall, request: AgentRequest, attempt: number, usage: Usage): Promise<AgentResult> {
+  const { run, executor } = call;
+  let open = true;
+  let reported = emptyUsage();
+  const apply = (delta: Usage) => {
+    addUsage(usage, delta);
+    addUsage(run.usage, delta);
+  };
+  const ctx: ExecutorContext = {
+    runId: run.runId,
+    callId: call.ref.callId,
+    attempt,
+    path: call.scope.path,
+    onActivity(activity) {
+      if (!open || run.stopped) return;
+      const clean = sanitizeActivity(activity);
+      if (clean) run.events.emit({ type: 'agent.activity', call: call.ref, attempt, activity: clean });
+    },
+    onUsage(cumulative) {
+      if (!open) return;
+      const next = normalizeUsage(cumulative);
+      apply(subtractUsage(next, reported));
+      reported = next;
+      if (!run.stopped) run.events.emit({ type: 'agent.usage', call: call.ref, attempt, usage: { ...usage } });
+    },
+  };
+  const result = await callExecutor(executor, request, ctx);
+  open = false;
+  if (result.usage !== undefined) {
+    const final = normalizeUsage(result.usage);
+    if (final.costUsd === undefined && reported.costUsd !== undefined) final.costUsd = reported.costUsd;
+    apply(subtractUsage(final, reported));
+  }
+  return result;
+}
+
+const MAX_ACTIVITY_TEXT = 4000;
+
+/** Activity as clients receive it: known kinds only, long texts cut. */
+function sanitizeActivity(activity: AgentActivity): AgentActivity | undefined {
+  if (activity === null || typeof activity !== 'object') return undefined;
+  const parent = typeof (activity as { parent?: unknown }).parent === 'string' ? { parent: (activity as { parent: string }).parent } : {};
+  switch (activity.kind) {
+    case 'text':
+      return typeof activity.text === 'string' ? { kind: 'text', text: clip(activity.text), ...parent } : undefined;
+    case 'tool-call':
+      return {
+        kind: 'tool-call',
+        id: String(activity.id),
+        tool: String(activity.tool),
+        ...(activity.input === undefined ? {} : { input: clipValue(activity.input) }),
+        ...parent,
+      };
+    case 'tool-result':
+      return {
+        kind: 'tool-result',
+        id: String(activity.id),
+        ok: activity.ok === true,
+        ...(typeof activity.tool === 'string' ? { tool: activity.tool } : {}),
+        ...(typeof activity.output === 'string' ? { output: clip(activity.output) } : {}),
+        ...parent,
+      };
+    case 'notice':
+      return {
+        kind: 'notice',
+        level: activity.level === 'warning' ? 'warning' : 'info',
+        message: clip(String(activity.message)),
+        ...(typeof activity.code === 'string' ? { code: activity.code } : {}),
+      };
+    default:
+      return undefined;
+  }
+}
+
+function clip(text: string): string {
+  return text.length <= MAX_ACTIVITY_TEXT ? text : `${text.slice(0, MAX_ACTIVITY_TEXT)}... [${text.length - MAX_ACTIVITY_TEXT} more characters]`;
+}
+
+/** Tool inputs can hold whole files: past the limit, a cut JSON preview replaces them. */
+function clipValue(value: unknown): unknown {
+  let json: string | undefined;
+  try {
+    json = JSON.stringify(value);
+  } catch {
+    return '[unserializable input]';
+  }
+  if (json === undefined) return undefined;
+  if (json.length <= MAX_ACTIVITY_TEXT) return JSON.parse(json) as unknown;
+  return clip(json);
+}
+
+function abortedResult(): Extract<LiveResult, { status: 'error' }> {
+  return { status: 'error', thrown: false, error: { name: 'AgentError', message: 'aborted', code: 'ABORTED', kind: 'Error' } };
+}
+
+/**
+ * Resumed run: a live result that differs from the saved one feeds the
+ * calls issued after it in its lineage (JournalCall.freshInputs).
+ */
+function noteFreshResult(call: PreparedCall, value: unknown): void {
+  if (!call.rerun) return;
+  if (call.previous && canonicalJson(call.previous.value) === canonicalJson(value)) return;
+  call.scope.markFresh();
+}
+
+function journalFailure(error: unknown, context: string): WorkflowError {
+  if (error instanceof WorkflowError && error.code.startsWith('JOURNAL_')) return error;
+  return new WorkflowError('JOURNAL_IO', `${context}: ${errorInfo(error).message}`, { cause: error });
+}
+
+function structuredFailure(message: string): LiveResult {
+  return { status: 'error', thrown: true, error: { name: 'Error', message, code: 'STRUCTURED_OUTPUT', kind: 'Error' } };
+}
+
+const STATUSES = new Set(['ok', 'skipped', 'error']);
+
+/** Error code an executor returns when it cannot honour the request (makes agent() throw). */
+export const CAPABILITY_ERROR_CODE = 'CAPABILITY';
+/** Error code of a harness whose own structured output retries ran out (makes agent() throw). */
+export const STRUCTURED_OUTPUT_ERROR_CODE = 'STRUCTURED_OUTPUT';
+
+/** An executor that throws or returns garbage is a terminal agent error, not a crash. */
+async function callExecutor(executor: Executor, request: AgentRequest, ctx: ExecutorContext): Promise<AgentResult> {
+  try {
+    const result = await executor.run(request, ctx);
+    if (result === null || typeof result !== 'object' || !STATUSES.has(result.status)) {
+      return { status: 'error', error: { message: `executor "${executor.id}" returned an invalid result`, code: 'EXECUTOR_PROTOCOL' } };
+    }
+    return result;
+  } catch (error) {
+    return { status: 'error', error: { message: errorInfo(error).message, code: 'EXECUTOR_EXCEPTION' } };
+  }
+}

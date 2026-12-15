@@ -1,0 +1,131 @@
+import { WorkflowError } from '../errors.js';
+import type { AgentPermissions, Effort, EffortLevel, JsonSchema, ToolLists } from '../executor/types.js';
+
+/** agent() options after validation. `dw` holds our extensions (D19). */
+export interface AgentOptions {
+  label?: string;
+  phase?: string;
+  schema?: JsonSchema;
+  model?: string;
+  effort?: Effort;
+  isolation?: 'worktree';
+  agentType?: string;
+  dw: {
+    executor?: string;
+    permissions: AgentPermissions;
+  };
+}
+
+const EFFORT_LEVELS: readonly EffortLevel[] = ['low', 'medium', 'high', 'xhigh', 'max'];
+const DW_KEYS = ['executor', 'permissions'];
+const PERMISSION_KEYS = ['mode', 'tools'];
+const TOOL_KEYS = ['allow', 'deny'];
+
+/**
+ * Validates agent() options. Claude Code options keep their meaning; unknown
+ * top-level keys are ignored (Claude Code may add options), while unknown
+ * keys under `dw` are errors (that namespace is ours).
+ */
+export function parseAgentOptions(raw: unknown): AgentOptions {
+  if (raw === undefined || raw === null) return { dw: { permissions: { mode: 'write' } } };
+  if (typeof raw !== 'object' || Array.isArray(raw)) throw invalid('agent() options must be an object', 'TypeError');
+  const o = raw as Record<string, unknown>;
+  const out: AgentOptions = { dw: parseDw(o['dw']) };
+
+  const label = optionalText(o['label']);
+  if (label !== undefined) out.label = label;
+  const phase = optionalText(o['phase']);
+  if (phase !== undefined) out.phase = phase;
+
+  const model = o['model'];
+  if (model !== undefined && model !== null) {
+    if (typeof model !== 'string' || model === '') throw invalid('agent({model}) must be a non-empty string');
+    out.model = model;
+  }
+
+  // Claude Code accepts the five levels or an integer; anything else falls
+  // back to the default effort instead of failing.
+  const effort = o['effort'];
+  if (typeof effort === 'string' && (EFFORT_LEVELS as readonly string[]).includes(effort)) out.effort = effort as EffortLevel;
+  else if (typeof effort === 'number' && Number.isInteger(effort)) out.effort = effort;
+
+  const isolation = o['isolation'];
+  if (isolation !== undefined && isolation !== null) {
+    if (isolation === 'remote') throw invalid("agent({isolation:'remote'}) is not available");
+    if (isolation !== 'worktree') throw invalid(`agent({isolation}) only accepts 'worktree', got ${JSON.stringify(isolation)}`);
+    out.isolation = 'worktree';
+  }
+
+  const agentType = o['agentType'];
+  if (agentType !== undefined && agentType !== null) {
+    if (typeof agentType !== 'string' || agentType === '') throw invalid('agent({agentType}) must be a non-empty string');
+    out.agentType = agentType;
+  }
+
+  const schema = o['schema'];
+  if (schema !== undefined && schema !== null) out.schema = schema as JsonSchema;
+
+  return out;
+}
+
+function parseDw(raw: unknown): AgentOptions['dw'] {
+  if (raw === undefined || raw === null) return { permissions: { mode: 'write' } };
+  if (typeof raw !== 'object' || Array.isArray(raw)) throw invalid('agent({dw}) must be an object', 'TypeError');
+  const dw = raw as Record<string, unknown>;
+  rejectUnknown(dw, DW_KEYS, 'dw');
+  const out: AgentOptions['dw'] = { permissions: parsePermissions(dw['permissions']) };
+  const executor = dw['executor'];
+  if (executor !== undefined) {
+    if (typeof executor !== 'string' || executor === '') throw invalid('dw.executor must be the id of a registered executor');
+    out.executor = executor;
+  }
+  return out;
+}
+
+function parsePermissions(raw: unknown): AgentPermissions {
+  if (raw === undefined) return { mode: 'write' };
+  if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) throw invalid('dw.permissions must be an object', 'TypeError');
+  const p = raw as Record<string, unknown>;
+  rejectUnknown(p, PERMISSION_KEYS, 'dw.permissions');
+  const mode = p['mode'] ?? 'write';
+  if (mode !== 'read-only' && mode !== 'write') throw invalid(`dw.permissions.mode must be 'read-only' or 'write', got ${JSON.stringify(mode)}`);
+  const out: AgentPermissions = { mode };
+  if (p['tools'] !== undefined) out.tools = parseTools(p['tools']);
+  return out;
+}
+
+function parseTools(raw: unknown): ToolLists {
+  if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) throw invalid('dw.permissions.tools must be an object', 'TypeError');
+  const t = raw as Record<string, unknown>;
+  rejectUnknown(t, TOOL_KEYS, 'dw.permissions.tools');
+  const out: ToolLists = {};
+  for (const key of TOOL_KEYS as ('allow' | 'deny')[]) {
+    const list = t[key];
+    if (list === undefined) continue;
+    if (!Array.isArray(list) || !list.every((name) => typeof name === 'string' && name !== '')) {
+      throw invalid(`dw.permissions.tools.${key} must be an array of tool names`);
+    }
+    out[key] = [...(list as string[])];
+  }
+  return out;
+}
+
+function rejectUnknown(object: Record<string, unknown>, known: string[], where: string): void {
+  for (const key of Object.keys(object)) {
+    if (!known.includes(key)) throw invalid(`unknown option ${where}.${key} (known: ${known.join(', ')})`);
+  }
+}
+
+function optionalText(value: unknown): string | undefined {
+  if (value === undefined || value === null) return undefined;
+  return typeof value === 'string' ? value : String(value);
+}
+
+function invalid(message: string, kind: 'Error' | 'TypeError' = 'Error'): WorkflowError {
+  return new WorkflowError('INVALID_OPTION', message, { kind });
+}
+
+/** Default label: the first 60 characters of the prompt, whitespace collapsed. */
+export function defaultLabel(prompt: string): string {
+  return prompt.replace(/\s+/g, ' ').trim().slice(0, 60);
+}

@@ -4,7 +4,7 @@ Runtime de dynamic workflows, compatible avec le format de Claude Code, qui orch
 
 ## Statut
 
-Construction du noyau (D16 à D19). Langage : TypeScript (D13), Node, paquet npm avec CLI `dw`. Avant d'écrire du code, de créer un projet (package.json, tsconfig) ou d'ajouter une dépendance, vérifier que la question correspondante est tranchée dans `docs/decisions.md`. Sinon, la poser à l'utilisateur.
+Noyau, journal D15 et adaptateurs Claude Code et OpenCode en place (D16 à D19). TypeScript (D13), Node et CLI `dw`. Avant d'écrire du code, de créer un projet (package.json, tsconfig) ou d'ajouter une dépendance, vérifier que la question correspondante est tranchée dans `docs/decisions.md`. Sinon, la poser à l'utilisateur.
 
 ## Où est quoi
 

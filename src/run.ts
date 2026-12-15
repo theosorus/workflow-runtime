@@ -1,0 +1,304 @@
+import { randomUUID } from 'node:crypto';
+import { resolve } from 'node:path';
+import { WorkflowError, errorInfo } from './errors.js';
+import type { RunEventListener, RunStatus } from './events/types.js';
+import { createAuthorizer, validatePermissionsConfig, type PermissionsConfig } from './executor/authorization.js';
+import { ExecutorRegistry } from './executor/registry.js';
+import type { Executor, Usage } from './executor/types.js';
+import { FileJournal } from './journal/file-journal.js';
+import { NoReuseJournal } from './journal/no-reuse.js';
+import type { Journal, JournalOpenInfo } from './journal/types.js';
+import {
+  DEFAULT_MAX_AGENTS,
+  RunContext,
+  defaultConcurrency,
+  type AgentRecord,
+  type RunSettings,
+  type WorkflowSource,
+} from './runtime/context.js';
+import { sha256 } from './runtime/hash.js';
+import { Scope } from './runtime/scope.js';
+import { executeWorkflow } from './runtime/workflow.js';
+import { loadScript, loadScriptFile, type LoadedScript } from './script/load.js';
+
+export interface RunWorkflowOptions {
+  /** Script source. Exactly one of `script` and `scriptPath`. */
+  script?: string;
+  scriptPath?: string;
+  /** Value of the `args` global, copied into the script realm. */
+  args?: unknown;
+  executors: Executor[] | ExecutorRegistry;
+  /** Executor of agents without `dw.executor`. Defaults to the only registered executor. */
+  defaultExecutor?: string;
+  /** Allowed executors and models (D5). Without it, everything registered is allowed. */
+  permissionsConfig?: PermissionsConfig;
+  /** Concurrent agents. Default: clamp(cpus - 2, 2, 16). */
+  concurrency?: number;
+  /** Agents per run, child workflows included. Default: 1000. */
+  maxAgents?: number;
+  /** Output-token ceiling, exposed as budget.total. Default: null (no ceiling). Cached results cost nothing. */
+  budget?: number | null;
+  /**
+   * Journal of the run. Default: a FileJournal when `journalDir` is set,
+   * otherwise a NoReuseJournal (in memory, nothing reused). Not with
+   * `journalDir` or `resumeFrom`.
+   */
+  journal?: Journal;
+  /** Persists the run in <journalDir>/<runId>/journal.jsonl (format dw-journal/1). */
+  journalDir?: string;
+  /**
+   * Resumes this run from its journal in `journalDir` (D15): saved results
+   * are reused where it is safe, the rest runs live. The run keeps its id,
+   * as in Claude Code, and the journal gets a new generation.
+   */
+  resumeFrom?: string;
+  onEvent?: RunEventListener;
+  signal?: AbortSignal;
+  /** Working directory of the agents (and repository for worktrees). Default: process.cwd(). */
+  cwd?: string;
+  /** Workflows that workflow(name) can run. */
+  workflows?: Record<string, WorkflowSource>;
+  runId?: string;
+}
+
+export interface RunResult {
+  runId: string;
+  result: unknown;
+  usage: Usage;
+  logs: string[];
+  agents: AgentRecord[];
+  /** Scopes whose call order depended on response times. */
+  racyScopes: string[];
+  /** Persisted journal of the run (FileJournal): file, generation, reuse. */
+  journal?: JournalOpenInfo;
+}
+
+/** The run started and did not complete. Carries what happened until then. */
+export class RunFailedError extends WorkflowError {
+  readonly runId: string;
+  readonly status: Exclude<RunStatus, 'completed'>;
+  readonly usage: Usage;
+  readonly logs: string[];
+  readonly agents: AgentRecord[];
+  readonly racyScopes: string[];
+  readonly scriptStack: string | undefined;
+
+  constructor(run: RunContext, status: Exclude<RunStatus, 'completed'>, cause: unknown) {
+    const info = errorInfo(cause);
+    const code = cause instanceof WorkflowError ? cause.code : 'SCRIPT_ERROR';
+    super(status === 'aborted' ? 'ABORTED' : code, status === 'aborted' ? 'run aborted' : info.message, {
+      name: 'RunFailedError',
+      cause,
+    });
+    this.runId = run.runId;
+    this.status = status;
+    this.usage = { ...run.usage };
+    this.logs = [...run.logs];
+    this.agents = [...run.agents];
+    this.racyScopes = [...run.racyScopes];
+    const stack = (cause as { scriptStack?: unknown } | null)?.scriptStack;
+    this.scriptStack = typeof stack === 'string' ? stack : undefined;
+  }
+}
+
+/**
+ * Loads, checks and runs a workflow script. Rejects with ScriptLoadError
+ * before anything runs when the script is refused, with WorkflowError
+ * (INVALID_RUN_OPTIONS) for bad options, and with RunFailedError when the
+ * run started and failed or was aborted.
+ */
+export async function runWorkflow(options: RunWorkflowOptions): Promise<RunResult> {
+  const settings = resolveSettings(options);
+  const script = await loadFromOptions(options);
+  const run = new RunContext(settings);
+  if (options.onEvent) run.events.on(options.onEvent);
+
+  // Takes the journal lock and reads what a resume can reuse. A refusal
+  // (journal missing, locked, unreadable) rejects before anything runs.
+  const journal = await settings.journal.open?.({
+    runId: run.runId,
+    workflow: script.meta.name,
+    scriptHash: sha256(script.source),
+    probe: run.probe,
+  });
+
+  const startedAt = Date.now();
+  run.events.emit({
+    type: 'run.start',
+    meta: script.meta,
+    concurrency: settings.concurrency,
+    maxAgents: settings.maxAgents,
+    budget: settings.budget,
+    ...(settings.defaultExecutor === undefined ? {} : { defaultExecutor: settings.defaultExecutor }),
+    ...(journal === undefined ? {} : { journal }),
+  });
+
+  let abortedByCaller = false;
+  let outcome: { status: 'completed'; result: unknown } | { status: Exclude<RunStatus, 'completed'>; cause: unknown };
+  try {
+    const result = await untilAborted(
+      () => Promise.race([executeWorkflow(run, script, toHostArgs(options.args), new Scope(''), false), run.fatal]),
+      options.signal,
+      () => {
+        abortedByCaller = true;
+        run.abort(options.signal?.reason);
+      },
+    );
+    // The journal may have failed while the last results came back.
+    if (run.failure !== undefined) throw run.failure;
+    outcome = { status: 'completed', result };
+  } catch (error) {
+    outcome = { status: abortedByCaller ? 'aborted' : 'failed', cause: run.failure ?? error };
+  }
+
+  run.finish();
+  await run.waitForIdle();
+  try {
+    await run.journal.end({ runId: run.runId, status: outcome.status, racyScopes: [...run.racyScopes] });
+  } catch (error) {
+    if (outcome.status === 'completed') outcome = { status: 'failed', cause: error };
+  }
+
+  run.events.emit({
+    type: 'run.end',
+    status: outcome.status,
+    usage: { ...run.usage },
+    agentCount: run.agentCount,
+    durationMs: Date.now() - startedAt,
+    ...(outcome.status === 'completed' ? {} : { error: errorInfo(outcome.cause) }),
+  });
+  if (outcome.status !== 'completed') throw new RunFailedError(run, outcome.status, outcome.cause);
+  return {
+    runId: run.runId,
+    result: outcome.result,
+    usage: { ...run.usage },
+    logs: [...run.logs],
+    agents: [...run.agents],
+    racyScopes: [...run.racyScopes],
+    ...(journal === undefined ? {} : { journal }),
+  };
+}
+
+function resolveSettings(options: RunWorkflowOptions): RunSettings {
+  const invalid = (message: string) => new WorkflowError('INVALID_RUN_OPTIONS', message);
+  if ((options.script === undefined) === (options.scriptPath === undefined)) {
+    throw invalid('pass exactly one of script and scriptPath');
+  }
+  const executors = options.executors instanceof ExecutorRegistry ? options.executors : new ExecutorRegistry(options.executors ?? []);
+
+  let defaultExecutor = options.defaultExecutor;
+  if (defaultExecutor !== undefined && !executors.get(defaultExecutor)) {
+    throw invalid(`defaultExecutor "${defaultExecutor}" is not a registered executor`);
+  }
+  if (defaultExecutor === undefined && executors.size === 1) defaultExecutor = executors.ids()[0];
+
+  const concurrency = options.concurrency ?? defaultConcurrency();
+  if (!Number.isInteger(concurrency) || concurrency < 1) throw invalid('concurrency must be a positive integer');
+  const maxAgents = options.maxAgents ?? DEFAULT_MAX_AGENTS;
+  if (!Number.isInteger(maxAgents) || maxAgents < 1) throw invalid('maxAgents must be a positive integer');
+  const budget = options.budget ?? null;
+  if (budget !== null && !(typeof budget === 'number' && Number.isFinite(budget) && budget > 0)) {
+    throw invalid('budget must be a positive number of output tokens, or null');
+  }
+  const workflows = options.workflows ?? {};
+  if (workflows === null || typeof workflows !== 'object') throw invalid('workflows must be an object');
+
+  const { runId, journal } = resolveJournal(options);
+  return {
+    runId,
+    executors,
+    ...(defaultExecutor === undefined ? {} : { defaultExecutor }),
+    authorizer: createAuthorizer(options.permissionsConfig === undefined ? undefined : validatePermissionsConfig(options.permissionsConfig)),
+    journal,
+    concurrency,
+    maxAgents,
+    budget,
+    cwd: resolve(options.cwd ?? process.cwd()),
+    workflows,
+  };
+}
+
+/**
+ * Run id and journal. A resume keeps the id of the run it resumes; a
+ * journal bound to a run id (FileJournal) imposes it.
+ */
+function resolveJournal(options: RunWorkflowOptions): { runId: string; journal: Journal } {
+  const invalid = (message: string) => new WorkflowError('INVALID_RUN_OPTIONS', message);
+  const { journalDir, resumeFrom } = options;
+  if (journalDir !== undefined && (typeof journalDir !== 'string' || journalDir === '')) throw invalid('journalDir must be a non-empty path');
+  if (resumeFrom !== undefined) {
+    if (typeof resumeFrom !== 'string' || resumeFrom === '') throw invalid('resumeFrom must be a run id');
+    if (journalDir === undefined) throw invalid('resumeFrom needs journalDir, the directory that holds the journal of the run');
+    if (options.runId !== undefined && options.runId !== resumeFrom) {
+      throw invalid(`runId "${options.runId}" differs from resumeFrom "${resumeFrom}": a resumed run keeps its id`);
+    }
+  }
+  if (options.journal !== undefined && (journalDir !== undefined || resumeFrom !== undefined)) {
+    throw invalid('pass either journal, or journalDir (and resumeFrom), not both');
+  }
+
+  if (journalDir !== undefined) {
+    const runId = resumeFrom ?? options.runId ?? newRunId();
+    return { runId, journal: new FileJournal({ dir: journalDir, runId, resume: resumeFrom !== undefined }) };
+  }
+  const journal: Journal = options.journal ?? new NoReuseJournal();
+  if (journal.runId !== undefined && options.runId !== undefined && journal.runId !== options.runId) {
+    throw invalid(`runId "${options.runId}" differs from the journal's run id "${journal.runId}"`);
+  }
+  return { runId: journal.runId ?? options.runId ?? newRunId(), journal };
+}
+
+/** Same shape as Claude Code: "wf_" and 12 characters. */
+function newRunId(): string {
+  return `wf_${randomUUID().replaceAll('-', '').slice(0, 12)}`;
+}
+
+async function loadFromOptions(options: RunWorkflowOptions): Promise<LoadedScript> {
+  if (options.script !== undefined) return loadScript(options.script, { filename: 'inline-workflow.js' });
+  return loadScriptFile(options.scriptPath as string);
+}
+
+/** args are copied once on the host so that later mutations by the caller do not leak in. */
+function toHostArgs(args: unknown): unknown {
+  return args === undefined ? undefined : structuredCloneOrSelf(args);
+}
+
+function structuredCloneOrSelf(value: unknown): unknown {
+  try {
+    return structuredClone(value);
+  } catch {
+    return value;
+  }
+}
+
+function untilAborted<T>(start: () => Promise<T>, signal: AbortSignal | undefined, onAbort: () => void): Promise<T> {
+  if (!signal) return start();
+  return new Promise<T>((resolvePromise, reject) => {
+    let settled = false;
+    const abort = () => {
+      if (settled) return;
+      settled = true;
+      onAbort();
+      reject(new WorkflowError('ABORTED', 'run aborted'));
+    };
+    if (signal.aborted) {
+      abort();
+      return;
+    }
+    signal.addEventListener('abort', abort, { once: true });
+    start().then(
+      (value) => {
+        signal.removeEventListener('abort', abort);
+        if (settled) return;
+        settled = true;
+        resolvePromise(value);
+      },
+      (error: unknown) => {
+        signal.removeEventListener('abort', abort);
+        if (settled) return;
+        settled = true;
+        reject(error);
+      },
+    );
+  });
+}

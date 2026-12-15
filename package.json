@@ -1,0 +1,54 @@
+{
+  "name": "workflow-runtime",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Local runtime for dynamic workflows, compatible with the Claude Code workflow format, running agents on several harnesses.",
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "bin": {
+    "dw": "dist/cli.js"
+  },
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "imports": {
+    "#dw": {
+      "types": "./src/index.ts",
+      "default": "./dist/index.js"
+    },
+    "#smoke": {
+      "types": "./scripts/smoke-common.ts",
+      "default": "./scripts/smoke-common.ts"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "smoke:claude-code": "npm run build && node scripts/smoke-claude-code.ts",
+    "smoke:opencode": "npm run build && node scripts/smoke-opencode.ts",
+    "smoke:opencode-workflow": "npm run build && node scripts/smoke-opencode-workflow.ts"
+  },
+  "dependencies": {
+    "@anthropic-ai/claude-agent-sdk": "0.3.348",
+    "@opencode-ai/sdk": "1.19.6",
+    "acorn": "8.19.0",
+    "ajv": "8.20.0"
+  },
+  "devDependencies": {
+    "@types/node": "22.20.7",
+    "typescript": "7.0.2",
+    "vite": "8.4.0",
+    "vitest": "5.1.2"
+  }
+}
