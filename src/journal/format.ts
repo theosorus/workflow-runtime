@@ -55,6 +55,7 @@ export interface StartedLine {
   canWrite: boolean;
   label: string;
   phase?: string;
+  worktreePath?: string;
   content: JournalCallContent;
 }
 
@@ -68,6 +69,7 @@ export interface ResultLine {
   usage: Usage;
   attempts: number;
   error?: { code?: string; message: string };
+  harnessSession?: string;
 }
 
 /** A saved call was served from the journal. */
@@ -111,6 +113,7 @@ export interface StoredOutcome {
   usage: Usage;
   attempts: number;
   error?: { code?: string; message: string };
+  harnessSession?: string;
 }
 
 /** A call that ran live in some generation, as available for reuse. */
@@ -133,6 +136,7 @@ export interface StoredCall {
   canWrite: boolean;
   label: string;
   phase?: string;
+  worktreePath?: string;
   content: JournalCallContent;
   /** Absent when the call never recorded a result (unfinished). */
   outcome?: StoredOutcome;
@@ -314,6 +318,7 @@ function fold(lines: { line: JournalLine; number: number }[], expectedRunId: str
           label: line.label,
           content: line.content,
           ...(line.phase === undefined ? {} : { phase: line.phase }),
+          ...(line.worktreePath === undefined ? {} : { worktreePath: line.worktreePath }),
         });
         gen.info.started++;
         break;
@@ -330,6 +335,7 @@ function fold(lines: { line: JournalLine; number: number }[], expectedRunId: str
           usage: line.usage,
           attempts: line.attempts,
           ...(line.error === undefined ? {} : { error: line.error }),
+          ...(line.harnessSession === undefined ? {} : { harnessSession: line.harnessSession }),
         };
         break;
       }
@@ -437,6 +443,7 @@ function validateLine(value: unknown): JournalLine {
         content: content as unknown as JournalCallContent,
       };
       if (o['phase'] !== undefined) line.phase = string(o, 'phase');
+      if (o['worktreePath'] !== undefined) line.worktreePath = string(o, 'worktreePath');
       return line;
     }
     case 'result': {
@@ -458,6 +465,7 @@ function validateLine(value: unknown): JournalLine {
         const e = object(o['error'], 'error');
         line.error = { message: string(e, 'message'), ...(e['code'] === undefined ? {} : { code: string(e, 'code') }) };
       }
+      if (o['harnessSession'] !== undefined) line.harnessSession = string(o, 'harnessSession');
       return line;
     }
     case 'hit':

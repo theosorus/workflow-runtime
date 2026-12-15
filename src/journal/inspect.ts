@@ -33,6 +33,8 @@ export interface RunInspection {
     label: string;
     executor: string;
     canWrite: boolean;
+    worktreePath?: string;
+    harnessSession?: string;
     status: 'ok' | 'skipped' | 'error' | 'unfinished';
     usage?: Usage;
     error?: { code?: string; message: string };
@@ -58,10 +60,12 @@ export async function inspectWorkflowRun({ journalDir, runId, includeResults = f
       ...(unconfirmed === undefined ? {} : { unconfirmed }),
       ...(discarded === undefined ? {} : { discarded }),
     })),
-    replayEntries: state.entries.map(({ generation, callId, slot, label, content, canWrite, outcome }) => ({
+    replayEntries: state.entries.map(({ generation, callId, slot, label, content, canWrite, worktreePath, outcome }) => ({
       generation, callId, slot, label, executor: content.executor, canWrite, status: outcome?.status ?? 'unfinished',
       ...(outcome === undefined ? {} : { usage: outcome.usage }),
       ...(outcome?.error === undefined ? {} : { error: outcome.error }),
+      ...(worktreePath === undefined ? {} : { worktreePath }),
+      ...(outcome?.harnessSession === undefined ? {} : { harnessSession: outcome.harnessSession }),
       ...(includeResults && outcome?.status === 'ok' ? { value: outcome.value } : {}),
     })),
   };

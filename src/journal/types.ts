@@ -115,6 +115,8 @@ export interface JournalCallIdentity {
 export interface JournalCall {
   runId: string;
   callId: string;
+  /** Managed worktree root, when created before a live launch. */
+  worktreePath?: string;
   /** Issue order within the run, starting at 0. Cached and live calls share it. */
   seq: number;
   identity: JournalCallIdentity;
@@ -210,6 +212,7 @@ export interface JournalOutcome {
   usage: Usage;
   attempts: number;
   error?: { code?: string; message: string };
+  harnessSession?: string;
   /**
    * The run stopped (aborted, failed, or the script returned) while the
    * call was in flight: the outcome is not a result. A FileJournal records

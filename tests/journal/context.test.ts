@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { describe, expect, it } from 'vitest';
 import { FakeExecutor } from '../../src/executor/fake.js';
+import { inspectWorkflowRun } from '../../src/journal/inspect.js';
 import { runWorkflow } from '../../src/run.js';
 import { script, withTempDir } from '../helpers.js';
 
@@ -46,7 +47,9 @@ describe('replay context', () => {
         await git('commit', '-qm', value);
       };
       await commit('original');
-      const executor = new FakeExecutor({ respond: async (request) => ({ text: await readFile(join(request.cwd, 'value.txt'), 'utf8') }) });
+      const executor = new FakeExecutor({
+        respond: async (request) => ({ text: await readFile(join(request.cwd, 'value.txt'), 'utf8'), session: 'test-session' }),
+      });
       const options = {
         cwd, executors: [executor], journalDir: join(dir, 'runs'),
         script: script("return agent('read', { isolation: 'worktree', dw: { permissions: { mode: 'read-only' } } })"),
@@ -57,6 +60,11 @@ describe('replay context', () => {
       expect([first.result, second.result]).toEqual(['original', 'updated']);
       expect(second.agents[0]?.status).toBe('ok');
       expect(second.agents[0]?.worktree?.kept).toBe(false);
+      const snapshot = await inspectWorkflowRun({ runId: first.runId, journalDir: options.journalDir });
+      expect(snapshot.replayEntries[0]).toMatchObject({
+        worktreePath: second.agents[0]?.worktree?.path,
+        harnessSession: 'test-session',
+      });
     });
   });
 

@@ -294,7 +294,10 @@ async function executeLiveBusy(call: PreparedCall): Promise<unknown> {
     });
   }
   try {
-    await run.journal.record(call.journalCall, outcome);
+    await run.journal.record(call.journalCall, {
+      ...outcome,
+      ...(progress.harness?.session === undefined ? {} : { harnessSession: progress.harness.session }),
+    });
   } catch (error) {
     // The result cannot be kept: a resume would not know the call finished.
     run.fail(journalFailure(error, 'cannot record the result of an agent'));
@@ -322,6 +325,7 @@ async function runInSlot(call: PreparedCall, usage: Usage, progress: Progress): 
     if (options.isolation === 'worktree') {
       worktree = await run.worktrees.create(run.cwd, run.signal);
       call.record.worktree = { path: worktree.path, kept: true };
+      call.journalCall.worktreePath = worktree.path;
     }
     if (run.signal.aborted) return abortedResult();
     const cwd = worktree?.cwd ?? run.cwd;

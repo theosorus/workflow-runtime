@@ -126,6 +126,7 @@ export class FileJournal implements Journal {
       canWrite: call.canWrite,
       label: call.label,
       ...(call.phase === undefined ? {} : { phase: call.phase }),
+      ...(call.worktreePath === undefined ? {} : { worktreePath: call.worktreePath }),
       content: call.content,
     } satisfies JournalLine);
   }
@@ -146,6 +147,7 @@ export class FileJournal implements Journal {
       usage: outcome.usage,
       attempts: outcome.attempts,
       ...(outcome.error === undefined ? {} : { error: outcome.error }),
+      ...(outcome.harnessSession === undefined ? {} : { harnessSession: outcome.harnessSession }),
     } satisfies JournalLine);
   }
 
