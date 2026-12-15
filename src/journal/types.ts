@@ -53,6 +53,7 @@ export interface JournalRunProbe {
 
 export interface JournalRunInfo {
   runId: string;
+  executionId?: string;
   /** meta.name of the root script. */
   workflow: string;
   /** sha256 of the root script source. */

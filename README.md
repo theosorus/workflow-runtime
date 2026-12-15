@@ -36,6 +36,8 @@ node dist/cli.js run mon-workflow.js --executor opencode --permissions @permissi
   --budget 5000 --concurrency 2 --timeout-ms 900000 --fail-on-agent-error
 ```
 
+`dw inspect <runId> --journal-dir .dw/runs` relit les générations et les appels disponibles dans le journal. Ajoute `--results` pour récupérer les résultats des appels réussis. Le réglage `--events` reste destiné au suivi en direct.
+
 Le budget s’applique aux tokens de sortie. Une fois le plafond atteint, le runtime cesse de lancer de nouveaux agents. Les agents déjà partis peuvent dépasser ce total. `--cwd` désigne le répertoire de travail des agents.
 
 Avec `--events`, stdout contient un objet JSON par ligne, chacun marqué `version: 1`. Les événements portent la paire `(executionId, seq)`, qui permet de les ordonner au sein d’une exécution. Une reprise conserve le `runId` et reçoit un nouvel `executionId`. La ligne finale `run.result` contient le résultat ou l’erreur, le statut du run et le code de sortie du CLI. Les diagnostics restent sur stderr.

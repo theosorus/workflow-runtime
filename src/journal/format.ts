@@ -23,6 +23,7 @@ export interface GenerationLine {
   type: 'generation';
   format: string;
   runId: string;
+  executionId?: string;
   generation: number;
   workflow: string;
   scriptHash: string;
@@ -139,6 +140,7 @@ export interface StoredCall {
 
 export interface JournalGenerationInfo {
   generation: number;
+  executionId?: string;
   workflow: string;
   scriptHash: string;
   contextKey?: string;
@@ -271,6 +273,7 @@ function fold(lines: { line: JournalLine; number: number }[], expectedRunId: str
       }
       const info: JournalGenerationInfo = {
         generation: line.generation,
+        ...(line.executionId === undefined ? {} : { executionId: line.executionId }),
         workflow: line.workflow,
         scriptHash: line.scriptHash,
         ...(line.contextKey === undefined ? {} : { contextKey: line.contextKey }),
@@ -396,6 +399,7 @@ function validateLine(value: unknown): JournalLine {
       };
       if (o['contextKey'] !== undefined) line.contextKey = string(o, 'contextKey');
       if (o['planKey'] !== undefined) line.planKey = string(o, 'planKey');
+      if (o['executionId'] !== undefined) line.executionId = string(o, 'executionId');
       if (o['replayPolicy'] !== undefined) {
         if (o['replayPolicy'] !== INTERVAL_REPLAY) throw new Error('unsupported journal replay policy');
         line.replayPolicy = INTERVAL_REPLAY;

@@ -83,6 +83,7 @@ export type {
 } from './executor/types.js';
 export { NoReuseJournal, type NoReuseJournalEntry } from './journal/no-reuse.js';
 export { FileJournal, type FileJournalObserver, type FileJournalOptions } from './journal/file-journal.js';
+export { inspectWorkflowRun, type InspectRunOptions, type RunInspection } from './journal/inspect.js';
 export {
   JOURNAL_BACKUP,
   JOURNAL_FILE,

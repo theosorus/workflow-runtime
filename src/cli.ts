@@ -12,6 +12,7 @@ import { ClaudeCodeExecutor } from './executor/claude-code.js';
 import { FakeExecutor } from './executor/fake.js';
 import { OpenCodeExecutor } from './executor/opencode.js';
 import type { Executor } from './executor/types.js';
+import { inspectWorkflowRun } from './journal/inspect.js';
 import { RunFailedError, runWorkflow } from './run.js';
 
 export interface CliIo {
@@ -22,6 +23,7 @@ export interface CliIo {
 
 const USAGE = `Usage: dw run <script> [--args <json|@file>] [--executor <id>]... [--permissions <json|@file>]
               [--journal-dir <dir> [--resume <runId>]] [--events]
+       dw inspect <runId> --journal-dir <dir> [--results]
 
 Runs a workflow script and prints the run as JSON.
   --executor <id>        harness of the agents: claude-code, opencode or fake
@@ -61,7 +63,27 @@ export async function main(argv: string[], io: CliIo = defaultIo(), signal?: Abo
     return 0;
   }
   const [command, scriptPath, ...rest] = parsed.positionals;
-  if (command !== 'run' || scriptPath === undefined || rest.length > 0) {
+  if (scriptPath === undefined || rest.length > 0) {
+    io.stderr(`${USAGE}\n`);
+    return 2;
+  }
+  if (command === 'inspect') {
+    const journalDir = parsed.values['journal-dir'];
+    if (journalDir === undefined) {
+      io.stderr(`dw inspect requires --journal-dir\n\n${USAGE}\n`);
+      return 2;
+    }
+    let snapshot: object;
+    try {
+      snapshot = await inspectWorkflowRun({ runId: scriptPath, journalDir, includeResults: parsed.values.results === true });
+    } catch (error) {
+      await io.stdout(`${JSON.stringify(describeFailure(error), null, 2)}\n`);
+      return 1;
+    }
+    await io.stdout(`${JSON.stringify(snapshot, null, 2)}\n`);
+    return 0;
+  }
+  if (command !== 'run' || parsed.values.results === true) {
     io.stderr(`${USAGE}\n`);
     return 2;
   }
@@ -81,7 +103,7 @@ export async function main(argv: string[], io: CliIo = defaultIo(), signal?: Abo
   }
 
   const events = parsed.values.events === true;
-  const output = new CliOutput((text) => io.stdout(text), events);
+  const output = new CliOutput((text) => io.stdout(text), events, (message) => io.stderr(message));
   let options: Awaited<ReturnType<typeof readOptions>>;
   try {
     options = await readOptions(parsed.values);
@@ -107,7 +129,7 @@ export async function main(argv: string[], io: CliIo = defaultIo(), signal?: Abo
       defaultExecutor: ids[0] as string,
       ...(journalDir === undefined ? {} : { journalDir }),
       ...(resumeFrom === undefined ? {} : { resumeFrom }),
-      ...(events ? { onEvent: output.onEvent } : {}),
+      onEvent: output.onEvent,
       ...(runSignal === undefined ? {} : { signal: runSignal }),
       validateResult(value) { result = prepareWorkflowResult(value); },
     });
@@ -140,6 +162,7 @@ function parse(argv: string[]) {
       executor: { type: 'string', multiple: true },
       permissions: { type: 'string' },
       events: { type: 'boolean' },
+      results: { type: 'boolean' },
       budget: { type: 'string' },
       concurrency: { type: 'string' },
       cwd: { type: 'string' },

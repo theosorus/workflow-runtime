@@ -147,6 +147,7 @@ export async function runWorkflow(options: RunWorkflowOptions): Promise<RunResul
   // (journal missing, locked, unreadable) rejects before anything runs.
   const journal = await settings.journal.open?.({
     runId: run.runId,
+    executionId: run.events.executionId,
     workflow: script.meta.name,
     scriptHash: sha256(script.source),
     probe: run.probe,
@@ -280,11 +281,11 @@ async function resolveJournalContext(settings: RunSettings, profile: string | un
     throw new WorkflowError('INVALID_RUN_OPTIONS', 'resumeContext must be a non-empty string');
   }
   if (!(settings.journal instanceof FileJournal)) return undefined;
-  settings.cwd = await realpath(settings.cwd).catch(() => settings.cwd);
-  const revision = await gitHead(settings.cwd);
+  const cwd = await realpath(settings.cwd).catch(() => settings.cwd);
+  const revision = await gitHead(cwd);
   if (revision !== undefined) settings.worktreeRevision = revision;
   return sha256(canonicalJson({
-    cwd: settings.cwd, revision, profile, permissionsConfig: settings.permissionsConfig,
+    cwd, revision, profile, permissionsConfig: settings.permissionsConfig,
   }));
 }
 

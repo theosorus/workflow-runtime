@@ -3,6 +3,19 @@ import { CliOutput } from '../src/cli/output.js';
 import { RunEventEmitter } from '../src/events/emitter.js';
 
 describe('CLI event transport', () => {
+  it('shows permission diagnostics on stderr in JSON mode', () => {
+    const messages: string[] = [];
+    const output = new CliOutput(() => {}, false, (text) => { messages.push(text); });
+    const events = new RunEventEmitter('wf_sample');
+    events.on(output.onEvent);
+    events.emit({
+      type: 'permission.gap', gap: 'read-only', message: 'result may involve writes',
+      call: { label: 'review', path: '', slot: 'a0', callId: 'a0', index: 0, executor: 'fake' },
+      requested: { mode: 'read-only' },
+    });
+    expect(messages).toEqual(['dw: review: result may involve writes\n']);
+  });
+
   it('waits for an asynchronous destination without reordering the terminal record', async () => {
     let unblock!: () => void;
     const blocked = new Promise<void>((resolve) => { unblock = resolve; });

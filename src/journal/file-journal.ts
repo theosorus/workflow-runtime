@@ -254,6 +254,7 @@ export class FileJournal implements Journal {
       type: 'generation',
       format: JOURNAL_FORMAT,
       runId: this.runId,
+      ...(run.executionId === undefined ? {} : { executionId: run.executionId }),
       generation: this.generation,
       workflow: run.workflow,
       scriptHash: run.scriptHash,

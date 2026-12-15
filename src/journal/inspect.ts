@@ -1,0 +1,68 @@
+import { WorkflowError } from '../errors.js';
+import type { Usage } from '../executor/types.js';
+import type { RunStatus } from '../events/types.js';
+import { FileJournal } from './file-journal.js';
+import { readJournal } from './format.js';
+import type { JournalDiscard } from './types.js';
+
+export interface InspectRunOptions {
+  journalDir: string;
+  runId: string;
+  includeResults?: boolean;
+}
+
+export interface RunInspection {
+  version: 1;
+  runId: string;
+  incompleteTail: boolean;
+  generations: Array<{
+    generation: number;
+    executionId?: string;
+    workflow: string;
+    started: number;
+    reused: number;
+    status?: RunStatus;
+    unconfirmed?: boolean;
+    discarded?: JournalDiscard;
+  }>;
+  /** Calls carried forward by the journal, including failures and unfinished calls. */
+  replayEntries: Array<{
+    generation: number;
+    callId: string;
+    slot: string;
+    label: string;
+    executor: string;
+    canWrite: boolean;
+    status: 'ok' | 'skipped' | 'error' | 'unfinished';
+    usage?: Usage;
+    error?: { code?: string; message: string };
+    value?: unknown;
+  }>;
+}
+
+/** Reads a snapshot of durable records without locking or altering the run. */
+export async function inspectWorkflowRun({ journalDir, runId, includeResults = false }: InspectRunOptions): Promise<RunInspection> {
+  if (typeof journalDir !== 'string' || journalDir === '' || typeof runId !== 'string') {
+    throw new WorkflowError('INVALID_RUN_OPTIONS', 'inspectWorkflowRun requires journalDir and runId');
+  }
+  const { path } = new FileJournal({ dir: journalDir, runId });
+  const state = await readJournal(path, runId);
+  return {
+    version: 1,
+    runId,
+    incompleteTail: state.validLength < state.size,
+    generations: state.generations.map(({ generation, executionId, workflow, started, reused, status, unconfirmed, discarded }) => ({
+      generation, workflow, started, reused,
+      ...(executionId === undefined ? {} : { executionId }),
+      ...(status === undefined ? {} : { status }),
+      ...(unconfirmed === undefined ? {} : { unconfirmed }),
+      ...(discarded === undefined ? {} : { discarded }),
+    })),
+    replayEntries: state.entries.map(({ generation, callId, slot, label, content, canWrite, outcome }) => ({
+      generation, callId, slot, label, executor: content.executor, canWrite, status: outcome?.status ?? 'unfinished',
+      ...(outcome === undefined ? {} : { usage: outcome.usage }),
+      ...(outcome?.error === undefined ? {} : { error: outcome.error }),
+      ...(includeResults && outcome?.status === 'ok' ? { value: outcome.value } : {}),
+    })),
+  };
+}

@@ -12,9 +12,20 @@ export class CliOutput {
   private failure: string | undefined;
   private pipeFailed = false;
 
-  constructor(private readonly stdout: (text: string) => unknown, private readonly events: boolean) {}
+  constructor(
+    private readonly stdout: (text: string) => unknown,
+    private readonly events: boolean,
+    private readonly stderr?: (text: string) => void,
+  ) {}
 
   readonly onEvent = (event: RunEvent): void => {
+    if (!this.events) {
+      if (event.type === 'permission.gap') this.stderr?.(`dw: ${event.call.label}: ${event.message}\n`);
+      if (event.type === 'agent.activity' && event.activity.kind === 'notice' && event.activity.level === 'warning') {
+        this.stderr?.(`dw: ${event.call.label}: ${event.activity.message}\n`);
+      }
+      return;
+    }
     if (this.failure !== undefined) return;
     try {
       const line = `${JSON.stringify({ version: VERSION, ...event })}\n`;
