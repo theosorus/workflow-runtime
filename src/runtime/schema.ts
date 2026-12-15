@@ -9,10 +9,10 @@ export const MAX_STRUCTURED_OUTPUT_FAILURES = 5;
 function createAjv(): Ajv {
   return new Ajv({
     allErrors: true,
-    // Accept the keywords and formats found in real schemas (description,
-    // format: 'uri'...) without failing on them; the meta-schema check still
-    // rejects malformed schemas.
+    // Catch ignored constraints and misspelled keywords while retaining
+    // the existing draft-07 validation and format handling.
     strict: false,
+    strictSchema: true,
     validateFormats: false,
     logger: false,
   });

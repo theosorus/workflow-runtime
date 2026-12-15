@@ -165,6 +165,7 @@ describe('agent() with schema', () => {
     ['a non-object root', "{ type: 'array', items: { type: 'string' } }"],
     ['a required key missing from properties', "{ type: 'object', required: ['x'], properties: {} }"],
     ['a malformed schema', "{ type: 'object', properties: { x: { type: 'nope' } } }"],
+    ['a misspelled constraint', "{ type: 'object', properties: { count: { type: 'integer', mininum: 10 } } }"],
     ['a schema that is not an object', "'object'"],
   ])('throws on an invalid schema: %s', async (_what, schema) => {
     const executor = new FakeExecutor();
