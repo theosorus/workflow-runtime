@@ -238,9 +238,10 @@ async function executeLiveBusy(call: PreparedCall): Promise<unknown> {
     scope.inFlight--;
     run.epoch++;
   }
-  // Discard even a successful reply from an executor that finished after cancellation.
-  if (run.stopped) result = abortedResult();
-  const interrupted = run.stopped ? { interrupted: true } : {};
+  // Keep a failed stop as evidence. Other replies arriving after cancellation cannot be reused.
+  const unconfirmed = result.status === 'error' && result.error.code === 'STOP_UNCONFIRMED';
+  const interrupted = run.stopped && !unconfirmed ? { interrupted: true } : {};
+  if (interrupted.interrupted) result = abortedResult();
 
   const durationMs = Date.now() - startedAt;
   record.attempts = progress.attempts;
@@ -309,11 +310,15 @@ async function executeLiveBusy(call: PreparedCall): Promise<unknown> {
 async function runInSlot(call: PreparedCall, usage: Usage, progress: Progress): Promise<LiveResult> {
   const { run, options } = call;
   let worktree: Worktree | undefined;
+  let safeToRelease = true;
   if (run.signal.aborted) return abortedResult();
   try {
     // The call may have waited for a slot while other agents spent the budget.
     run.checkBudget();
-    if (options.isolation === 'worktree') worktree = await run.worktrees.create(run.cwd);
+    if (options.isolation === 'worktree') {
+      worktree = await run.worktrees.create(run.cwd);
+      call.record.worktree = { path: worktree.path, kept: true };
+    }
     if (run.signal.aborted) return abortedResult();
     const cwd = worktree?.cwd ?? run.cwd;
     const permissions = options.dw.permissions;
@@ -351,12 +356,14 @@ async function runInSlot(call: PreparedCall, usage: Usage, progress: Progress): 
       ...(call.rerun === undefined ? {} : { rerun: call.rerun }),
     });
     if (run.signal.aborted) return abortedResult();
-    return await attemptLoop(call, cwd, usage, progress);
+    const result = await attemptLoop(call, cwd, usage, progress);
+    safeToRelease = result.status !== 'error' || result.error.code !== 'STOP_UNCONFIRMED';
+    return result;
   } catch (error) {
     return { status: 'error', error: errorInfo(error), thrown: true };
   } finally {
     if (worktree) {
-      const { kept } = await run.worktrees.release(worktree);
+      const { kept } = safeToRelease ? await run.worktrees.release(worktree) : { kept: true };
       progress.worktree = { path: worktree.path, kept };
     }
   }
@@ -399,6 +406,11 @@ async function attemptLoop(call: PreparedCall, cwd: string, usage: Usage, progre
 
     if (result.status === 'skipped') return { status: 'skipped' };
     const code = result.error?.code;
+    if (result.status === 'error' && code === 'STOP_UNCONFIRMED') {
+      const message = result.error?.message ?? 'the harness did not confirm the agent stopped';
+      run.noteUnconfirmedStop(message, call.canWrite);
+      return { status: 'error', thrown: true, error: { name: 'AgentError', message, code, kind: 'Error' } };
+    }
     if (result.status === 'error' && (code === CAPABILITY_ERROR_CODE || code === STRUCTURED_OUTPUT_ERROR_CODE)) {
       // The executor found out at run time that it cannot do what was asked
       // (an unknown agentType), or the harness's own structured output

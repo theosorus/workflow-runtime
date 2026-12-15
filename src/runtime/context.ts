@@ -1,5 +1,5 @@
 import { cpus } from 'node:os';
-import { AgentCapError, BudgetExceededError, type ErrorInfo } from '../errors.js';
+import { AgentCapError, BudgetExceededError, WorkflowError, type ErrorInfo } from '../errors.js';
 import { RunEventEmitter } from '../events/emitter.js';
 import type { HarnessInfo, WorktreeOutcome } from '../events/types.js';
 import type { Authorizer } from '../executor/authorization.js';
@@ -120,6 +120,8 @@ export class RunContext {
   private busyCount = 0;
   private readonly idleListeners = new Set<() => void>();
   private fatalError: unknown;
+  unconfirmedStop: WorkflowError | undefined;
+  unconfirmedEffects = false;
   private rejectFatal: ((error: unknown) => void) | undefined;
   /** Rejects when the run cannot go on (journal I/O): see fail(). */
   readonly fatal: Promise<never>;
@@ -190,15 +192,26 @@ export class RunContext {
     }
   }
 
-  /** Waits for live calls to release their worktrees and record their outcomes. */
-  waitForIdle(): Promise<void> {
-    if (this.busyCount === 0) return Promise.resolve();
+  /** Waits for live calls to clean up, up to the configured grace period. */
+  waitForIdle(timeoutMs: number): Promise<boolean> {
+    if (this.busyCount === 0) return Promise.resolve(true);
     return new Promise((resolve) => {
       const detach = this.probe.onIdle(() => {
         detach();
-        resolve();
+        clearTimeout(timeout);
+        resolve(true);
       });
+      const timeout = setTimeout(() => {
+        detach();
+        resolve(false);
+      }, timeoutMs);
     });
+  }
+
+  noteUnconfirmedStop(message: string, canWrite: boolean): void {
+    this.unconfirmedStop ??= new WorkflowError('STOP_UNCONFIRMED', message);
+    this.unconfirmedEffects ||= canWrite;
+    if (!this.stopped) this.fail(this.unconfirmedStop);
   }
 
   readonly probe: JournalRunProbe = {

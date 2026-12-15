@@ -22,6 +22,10 @@ import { Scope } from './runtime/scope.js';
 import { executeWorkflow } from './runtime/workflow.js';
 import { loadScript, loadScriptFile, type LoadedScript } from './script/load.js';
 
+const DEFAULT_RUN_TIMEOUT_MS = 30 * 60 * 1000;
+const DEFAULT_CLEANUP_TIMEOUT_MS = 15 * 1000;
+const MAX_TIMER_MS = 2_147_483_647;
+
 export interface RunWorkflowOptions {
   /** Script source. Exactly one of `script` and `scriptPath`. */
   script?: string;
@@ -53,8 +57,14 @@ export interface RunWorkflowOptions {
    * as in Claude Code, and the journal gets a new generation.
    */
   resumeFrom?: string;
+  /** Allows a resume after inspecting the effects of an unconfirmed stop. */
+  acknowledgeUnconfirmed?: boolean;
   onEvent?: RunEventListener;
   signal?: AbortSignal;
+  /** Maximum script execution time before cancellation is requested. Default: 30 minutes. */
+  timeoutMs?: number;
+  /** Grace period to confirm all agents stopped. Default: 15 seconds. */
+  cleanupTimeoutMs?: number;
   /** Working directory of the agents (and repository for worktrees). Default: process.cwd(). */
   cwd?: string;
   /** Optional boundary check for clients that need to transport the final value. Throws on unsupported values. */
@@ -103,7 +113,7 @@ export class RunFailedError extends WorkflowError {
     this.status = status;
     this.usage = { ...run.usage };
     this.logs = [...run.logs];
-    this.agents = [...run.agents];
+    this.agents = run.agents.map((agent) => ({ ...agent }));
     this.issues = [...run.issues];
     this.racyScopes = [...run.racyScopes];
     const stack = (cause as { scriptStack?: unknown } | null)?.scriptStack;
@@ -119,6 +129,8 @@ export class RunFailedError extends WorkflowError {
  */
 export async function runWorkflow(options: RunWorkflowOptions): Promise<RunResult> {
   const settings = resolveSettings(options);
+  const timeoutMs = resolveTimeout(options.timeoutMs, DEFAULT_RUN_TIMEOUT_MS, 'timeoutMs');
+  const cleanupTimeoutMs = resolveTimeout(options.cleanupTimeoutMs, DEFAULT_CLEANUP_TIMEOUT_MS, 'cleanupTimeoutMs');
   const script = await loadFromOptions(options);
   const run = new RunContext(settings);
   if (options.onEvent) run.events.on(options.onEvent);
@@ -145,13 +157,18 @@ export async function runWorkflow(options: RunWorkflowOptions): Promise<RunResul
 
   let abortedByCaller = false;
   let outcome: { status: 'completed'; result: unknown } | { status: Exclude<RunStatus, 'completed'>; cause: unknown };
+  const deadline = new AbortController();
+  const timeoutError = new WorkflowError('RUN_TIMEOUT', `workflow execution exceeded ${timeoutMs} ms`);
+  const timer = setTimeout(() => deadline.abort(timeoutError), timeoutMs);
+  const signal = options.signal ? AbortSignal.any([options.signal, deadline.signal]) : deadline.signal;
   try {
     const result = await untilAborted(
       () => Promise.race([executeWorkflow(run, script, toHostArgs(options.args), new Scope(''), false), run.fatal]),
-      options.signal,
+      signal,
       () => {
-        abortedByCaller = true;
-        run.abort(options.signal?.reason);
+        abortedByCaller = signal.reason !== timeoutError;
+        run.abort(signal.reason);
+        return abortedByCaller ? new WorkflowError('ABORTED', 'run aborted') : timeoutError;
       },
     );
     // The journal may have failed while the last results came back.
@@ -160,12 +177,25 @@ export async function runWorkflow(options: RunWorkflowOptions): Promise<RunResul
     outcome = { status: 'completed', result };
   } catch (error) {
     outcome = { status: abortedByCaller ? 'aborted' : 'failed', cause: run.failure ?? error };
+  } finally {
+    clearTimeout(timer);
   }
 
   run.finish();
-  await run.waitForIdle();
+  if (!await run.waitForIdle(cleanupTimeoutMs)) {
+    run.noteUnconfirmedStop(
+      `agent cleanup did not finish within ${cleanupTimeoutMs} ms`,
+      run.agents.some((agent) => agent.status === 'running' && agent.canWrite),
+    );
+  }
+  if (run.unconfirmedStop) outcome = { status: 'failed', cause: run.unconfirmedStop };
   try {
-    await run.journal.end({ runId: run.runId, status: outcome.status, racyScopes: [...run.racyScopes] });
+    await run.journal.end({
+      runId: run.runId,
+      status: outcome.status,
+      racyScopes: [...run.racyScopes],
+      ...(run.unconfirmedEffects ? { unconfirmed: true } : {}),
+    });
   } catch (error) {
     if (outcome.status === 'completed') outcome = { status: 'failed', cause: error };
   }
@@ -249,10 +279,21 @@ function resolveJournal(options: RunWorkflowOptions): { runId: string; journal: 
   if (options.journal !== undefined && (journalDir !== undefined || resumeFrom !== undefined)) {
     throw invalid('pass either journal, or journalDir (and resumeFrom), not both');
   }
+  if (options.acknowledgeUnconfirmed !== undefined && (typeof options.acknowledgeUnconfirmed !== 'boolean' || resumeFrom === undefined)) {
+    throw invalid('acknowledgeUnconfirmed requires resumeFrom and must be a boolean');
+  }
 
   if (journalDir !== undefined) {
     const runId = resumeFrom ?? options.runId ?? newRunId();
-    return { runId, journal: new FileJournal({ dir: journalDir, runId, resume: resumeFrom !== undefined }) };
+    return {
+      runId,
+      journal: new FileJournal({
+        dir: journalDir,
+        runId,
+        resume: resumeFrom !== undefined,
+        ...(options.acknowledgeUnconfirmed === undefined ? {} : { acknowledgeUnconfirmed: options.acknowledgeUnconfirmed }),
+      }),
+    };
   }
   const journal: Journal = options.journal ?? new NoReuseJournal();
   if (journal.runId !== undefined && options.runId !== undefined && journal.runId !== options.runId) {
@@ -284,15 +325,21 @@ function structuredCloneOrSelf(value: unknown): unknown {
   }
 }
 
-function untilAborted<T>(start: () => Promise<T>, signal: AbortSignal | undefined, onAbort: () => void): Promise<T> {
-  if (!signal) return start();
+function resolveTimeout(value: number | undefined, defaultMs: number, option: string): number {
+  const ms = value === undefined ? defaultMs : value;
+  if (!Number.isInteger(ms) || ms < 1 || ms > MAX_TIMER_MS) {
+    throw new WorkflowError('INVALID_RUN_OPTIONS', `${option} must be an integer from 1 to ${MAX_TIMER_MS}`);
+  }
+  return ms;
+}
+
+function untilAborted<T>(start: () => Promise<T>, signal: AbortSignal, onAbort: () => WorkflowError): Promise<T> {
   return new Promise<T>((resolvePromise, reject) => {
     let settled = false;
     const abort = () => {
       if (settled) return;
       settled = true;
-      onAbort();
-      reject(new WorkflowError('ABORTED', 'run aborted'));
+      reject(onAbort());
     };
     if (signal.aborted) {
       abort();

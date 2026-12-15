@@ -88,9 +88,8 @@ export interface Usage {
 export type AgentStatus = 'ok' | 'skipped' | 'error';
 
 /**
- * Stable error codes an executor returns. Two of them change what agent()
- * does: CAPABILITY and STRUCTURED_OUTPUT make it throw; every other code
- * makes it return null.
+ * Stable error codes an executor returns. CAPABILITY and STRUCTURED_OUTPUT
+ * make agent() throw. STOP_UNCONFIRMED stops the run.
  */
 export const AGENT_ERROR_CODES = [
   /** The executor cannot honour the request (unknown agentType...). */
@@ -119,6 +118,8 @@ export const AGENT_ERROR_CODES = [
   'HARNESS',
   /** The run signal aborted the agent. */
   'ABORTED',
+  /** The harness cannot confirm that an in-flight call has stopped. */
+  'STOP_UNCONFIRMED',
   /** Anything else. */
   'AGENT_ERROR',
 ] as const;

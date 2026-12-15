@@ -37,6 +37,53 @@ describe('events', () => {
 });
 
 describe('run outcome', () => {
+  it('ends a workflow with no pending host work at its deadline', async () => {
+    const statuses: string[] = [];
+    await expect(runWorkflow({
+      script: script('return await new Promise(() => {})'),
+      executors: [],
+      timeoutMs: 10,
+      onEvent: (event) => { if (event.type === 'run.end') statuses.push(event.status); },
+    })).rejects.toMatchObject({ code: 'RUN_TIMEOUT', status: 'failed' });
+    expect(statuses).toEqual(['failed']);
+  });
+
+  it('bounds cleanup and reports outstanding writers to the journal', async () => {
+    const controller = new AbortController();
+    const writer = new FakeExecutor();
+    const end = vi.fn(async () => {});
+    let finish!: () => void;
+    const stopped = new Promise<void>((resolve) => { finish = resolve; });
+    writer.run = async () => {
+      controller.abort();
+      await stopped;
+      return { status: 'error', error: { code: 'ABORTED', message: 'stopped' } };
+    };
+    try {
+      await expect(runWorkflow({
+        script: script("return await agent('write')"), executors: [writer], signal: controller.signal,
+        cleanupTimeoutMs: 10,
+        journal: { begin: async () => ({ kind: 'live' }), record: async () => {}, end },
+      })).rejects.toMatchObject({ code: 'STOP_UNCONFIRMED', status: 'failed' });
+      expect(end).toHaveBeenCalledWith(expect.objectContaining({ status: 'failed', unconfirmed: true }));
+    } finally {
+      finish();
+    }
+  });
+
+  it('reports an explicit unconfirmed stop from the harness even inside parallel()', async () => {
+    const executor = new FakeExecutor({
+      respond: () => ({ status: 'error', error: { code: 'STOP_UNCONFIRMED', message: 'no stop acknowledgement' } }),
+    });
+    await expect(runWorkflow({
+      script: script("return parallel([() => agent('write')])"),
+      executors: [executor],
+    })).rejects.toMatchObject({
+      status: 'failed', code: 'STOP_UNCONFIRMED',
+      agents: [expect.objectContaining({ error: expect.objectContaining({ code: 'STOP_UNCONFIRMED' }) })],
+    });
+  });
+
   it('retains the runtime code of a script error and reports partial errors as structured issues', async () => {
     const permissionsConfig = { executors: {} };
     const executor = new FakeExecutor();
