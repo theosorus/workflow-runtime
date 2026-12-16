@@ -1,9 +1,16 @@
+import { execFile } from 'node:child_process';
+import { copyFile, mkdir, readFile, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
 import { describe, expect, it } from 'vitest';
 import { FakeExecutor } from '../src/executor/fake.js';
 import { runWorkflow } from '../src/run.js';
+import { withTempDir } from './helpers.js';
 
 const scriptPath = fileURLToPath(new URL('../workflows/runtime-improvement.workflow.js', import.meta.url));
+const runnerPath = fileURLToPath(new URL('../scripts/improve-runtime.ts', import.meta.url));
+const exec = promisify(execFile);
 const finding = {
   file: 'src/cli/studio/run.ts', line: 21, title: 'État du résultat',
   impact: 'Un résultat peut manquer dans le bilan.',
@@ -38,4 +45,55 @@ describe('runtime improvement workflow', () => {
     expect(limited.result).toMatchObject({ recommendation: null });
     expect(exhausted.calls.every(({ request }) => request.label !== 'Contre-revue')).toBe(true);
   });
+});
+
+describe('runtime improvement monitor', () => {
+  it('keeps an audit finding from the durable journal when the run times out', async () => {
+    await withTempDir(async (temp) => {
+      const repo = join(temp, 'repo');
+      const paths = ['scripts', 'src/cli/studio', 'workflows'];
+      for (const path of paths) await mkdir(join(repo, path), { recursive: true });
+      await copyFile(runnerPath, join(repo, 'scripts/improve-runtime.ts'));
+      await copyFile(scriptPath, join(repo, 'workflows/runtime-improvement.workflow.js'));
+      await writeFile(join(repo, 'src/cli/studio/run.ts'), 'export const answer = 42;\n');
+      await writeFile(join(repo, 'package.json'), JSON.stringify({
+        name: 'dw-improvement-test', version: '1.0.0', type: 'module', private: true,
+        scripts: { typecheck: 'node --check stub.js', test: 'node --check stub.js', build: 'node build.js' },
+      }));
+      await writeFile(join(repo, 'package-lock.json'), JSON.stringify({
+        name: 'dw-improvement-test', version: '1.0.0', lockfileVersion: 3,
+        packages: { '': { name: 'dw-improvement-test', version: '1.0.0' } },
+      }));
+      await writeFile(join(repo, 'build.js'), "import {mkdir,copyFile} from 'node:fs/promises';\nawait mkdir('dist'); await copyFile('stub.js','dist/cli.js');");
+      await writeFile(join(repo, 'stub.js'), `
+        if (process.argv[2] === 'inspect') {
+          console.log(JSON.stringify({ replayEntries: [
+            { status: 'ok', label: 'Régressions', value: { findings: [${JSON.stringify({ ...finding, line: 1 })}] } },
+            { status: 'error', label: 'Comportement' },
+          ] }));
+        } else {
+          console.log(JSON.stringify({ type: 'run.start', runId: 'wf_probe' }));
+          console.log(JSON.stringify({ type: 'run.result', runId: 'wf_probe', status: 'failed', exitCode: 1,
+            error: { code: 'RUN_TIMEOUT', message: 'Audit timed out' },
+          }));
+          process.exitCode = 1;
+        }
+      `);
+      await exec('git', ['init', '-q'], { cwd: repo });
+      await exec('git', ['add', '.'], { cwd: repo });
+      await exec('git', ['-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', '-c', 'commit.gpgsign=false',
+        '-c', 'core.hooksPath=/dev/null', 'commit', '-qm', 'fixture'], { cwd: repo });
+      const output = join(temp, 'reports');
+      const result = await exec(process.execPath, ['scripts/improve-runtime.ts', '--output', output, '--replay'], { cwd: repo })
+        .catch((error: { code: number; stdout: string }) => error);
+      expect(result).toMatchObject({ code: 1 });
+      const summary = JSON.parse(result.stdout.trim()) as { path: string };
+      const report = JSON.parse(await readFile(summary.path, 'utf8')) as unknown;
+      expect(report).toMatchObject({
+        status: 'partial', snapshotUnchanged: true, error: 'Audit timed out',
+        run: { runId: 'wf_probe' }, findings: [{ file: finding.file, line: 1, lane: 'Régressions' }],
+      });
+      expect(report).not.toHaveProperty('replay');
+    });
+  }, 15_000);
 });
