@@ -65,6 +65,8 @@ interface BuilderRequest {
   script?: string;
   size: keyof typeof SIZE_GUIDANCE;
   clarify: boolean;
+  /** Structured separately so the simulator never infers a permission from prose. */
+  readOnly?: boolean;
   constraints?: string[];
 }
 
@@ -90,7 +92,7 @@ function asRecord(raw: unknown): Record<string, unknown> | undefined {
 export function validateBuilderRequest(raw: unknown): BuilderRequest {
   const request = asRecord(raw);
   if (!request) throw invalid('La requête du builder doit être un objet JSON.');
-  const { messages, script, size, clarify, constraints } = request;
+  const { messages, script, size, clarify, readOnly, constraints } = request;
   if (!Array.isArray(messages) || messages.length === 0) throw invalid('La conversation doit contenir une demande.');
   const transcript = messages.map((raw: unknown): BuilderMessage => {
     const { role, content } = asRecord(raw) ?? {};
@@ -104,6 +106,7 @@ export function validateBuilderRequest(raw: unknown): BuilderRequest {
     throw invalid('Choisis une directive de taille parmi unrestricted, small, medium et large.');
   }
   if (typeof clarify !== 'boolean') throw invalid('La demande de clarification doit être un booléen.');
+  if (readOnly !== undefined && typeof readOnly !== 'boolean') throw invalid('La demande de lecture seule doit être un booléen.');
   if (script !== undefined && typeof script !== 'string') throw invalid('Le script courant doit être une chaîne de caractères.');
   if (constraints !== undefined && (!Array.isArray(constraints) || !constraints.every((item) => typeof item === 'string'))) {
     throw invalid('Les contraintes doivent être une liste de chaînes de caractères.');
@@ -112,6 +115,7 @@ export function validateBuilderRequest(raw: unknown): BuilderRequest {
     messages: transcript,
     size: size as BuilderRequest['size'],
     clarify,
+    ...(readOnly === undefined ? {} : { readOnly }),
     ...(script === undefined ? {} : { script }),
     ...(constraints === undefined ? {} : { constraints }),
   };
@@ -145,10 +149,13 @@ export function createSimulatedBuilder(request: BuilderRequest): FakeExecutor {
         questions: [],
       } };
     }
+    const access = request.readOnly ? ', dw: { permissions: { mode: "read-only" } }' : '';
     return { structured: {
-      message: 'Voici un script de démonstration qui transmet la demande à un agent.',
+      message: request.readOnly
+        ? 'Voici un agent de démonstration. Le script demande la lecture seule.'
+        : 'Voici un script de démonstration qui transmet la demande à un agent.',
       script: `export const meta = { name: "workflow-simulé", description: "Exemple créé par le builder simulé" };\n`
-        + `return await agent(${task}, { label: "Traiter la demande" });\n`,
+        + `return await agent(${task}, { label: "Traiter la demande"${access} });\n`,
       questions: [],
     } };
   } });
@@ -168,8 +175,9 @@ export async function buildWorkflowTurn(request: BuilderRequest, executor: Execu
     const clarification = request.clarify && request.messages.length === 1
       ? 'Pour ce premier tour, propose une à trois clarifications dans questions, chacune avec des choix cliquables, et laisse script vide.\n\n' : '';
     const routing = executor.id === 'fake' ? '' : `Pour chaque agent sans harnais explicite, écris dw.executor: ${JSON.stringify(executor.id)} dans ses options.\n\n`;
+    const access = request.readOnly ? 'Demande la lecture seule à chaque agent avec dw.permissions.mode: "read-only".\n\n' : '';
     const prompt = `${AUTHORING_SKILL}\n\nDirective de taille\n${SIZE_GUIDANCE[request.size]}\n\n`
-      + `${clarification}${routing}Contexte du tour au format JSON\n${JSON.stringify(request)}`;
+      + `${clarification}${routing}${access}Contexte du tour au format JSON\n${JSON.stringify(request)}`;
     const run = await runWorkflow({
       script: TURN_SCRIPT,
       args: { prompt },

@@ -13,7 +13,7 @@ const request = {
   constraints: ['lecture seule'],
 };
 
-async function callBuilder(value: typeof request, flags = ['--executor', 'fake']) {
+async function callBuilder(value: typeof request & { readOnly?: boolean }, flags = ['--executor', 'fake']) {
   let stdout = '';
   const code = await main(['builder', '--request', JSON.stringify(value), '--format', 'json', ...flags], {
     stdout: (text) => { stdout += text; }, stderr: () => {},
@@ -22,6 +22,15 @@ async function callBuilder(value: typeof request, flags = ['--executor', 'fake']
 }
 
 describe('dw builder', () => {
+  it('respecte la lecture seule en simulation sans déduire des permissions du texte libre', async () => {
+    const direct = { ...request, clarify: false };
+    const example = await callBuilder({ ...direct, readOnly: true });
+    expect(example.code).toBe(0);
+    expect(example.reply.script).toContain('dw: { permissions: { mode: "read-only" } }');
+    expect((await callBuilder(direct)).reply.script).not.toContain('permissions:');
+    expect(() => validateBuilderRequest({ ...direct, readOnly: 'false' })).toThrow('booléen');
+  });
+
   it('lit la requête depuis un fichier, clarifie puis propose et révise un script en simulation', async () => {
     await withTempDir(async (directory) => {
       const path = join(directory, 'conversation.json');
