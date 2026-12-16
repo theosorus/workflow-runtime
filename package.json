@@ -36,6 +36,7 @@
     "prepack": "npm run build",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
+    "improve:runtime": "node scripts/improve-runtime.ts",
     "smoke:claude-code": "npm run build && node scripts/smoke-claude-code.ts",
     "smoke:opencode": "npm run build && node scripts/smoke-opencode.ts",
     "smoke:opencode-workflow": "npm run build && node scripts/smoke-opencode-workflow.ts"
