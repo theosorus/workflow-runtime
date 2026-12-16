@@ -86,7 +86,7 @@ interface Report {
 const usage = `Usage: npm run improve:runtime -- [--focus studio|journal|harnais|boucle]
   [--executor fake|opencode|claude-code|codex --model IDENTIFIANT]
   [--watch [--interval-ms NUMERO] [--cycles NUMERO]] [--replay]
-  [--budget JETONS] [--output DOSSIER] [--rerun]
+  [--budget JETONS] [--timeout-ms MS] [--output DOSSIER] [--rerun]
 
 Le cycle audite le dernier commit, lance les contrôles et prépare un diff à relire.
 Le mode watch attend une nouvelle révision. Le simulateur est le harnais par défaut.
@@ -97,7 +97,7 @@ function parseOptions(argv: string[]) {
     focus: { type: 'string' }, executor: { type: 'string' }, model: { type: 'string' },
     budget: { type: 'string' }, output: { type: 'string' }, watch: { type: 'boolean' },
     cycles: { type: 'string' }, 'interval-ms': { type: 'string' }, replay: { type: 'boolean' },
-    rerun: { type: 'boolean' }, help: { type: 'boolean', short: 'h' },
+    'timeout-ms': { type: 'string' }, rerun: { type: 'boolean' }, help: { type: 'boolean', short: 'h' },
   } });
   const focus = values.focus ?? 'studio';
   if (!Object.hasOwn(scopes, focus)) throw new Error(`Périmètre inconnu ${focus}`);
@@ -116,6 +116,7 @@ function parseOptions(argv: string[]) {
     root, focus: focus as Focus, executor: executor as Executor, model,
     output: resolve(root, values.output ?? '.dw/improvement'),
     budget: positiveInteger(values.budget, 8000, '--budget'),
+    timeout: positiveInteger(values['timeout-ms'], 240_000, '--timeout-ms', 2_147_453_647),
     interval: positiveInteger(values['interval-ms'], 60_000, '--interval-ms', 2_147_483_647),
     cycles: values.watch ? positiveInteger(values.cycles, Infinity, '--cycles') : 1,
     watch: values.watch === true, replay: values.replay === true,
@@ -204,7 +205,8 @@ async function previousReport(root: string, state: string, revision: string): Pr
   for (const ancestor of ancestors) {
     try {
       const value = JSON.parse(await readFile(join(state, ancestor, 'report.json'), 'utf8')) as Report;
-      if (value.version === 1 && value.revision === ancestor && value.status === 'completed') return value;
+      if (value.version === 1 && value.revision === ancestor
+        && (value.status === 'completed' || (value.status === 'partial' && value.findings.length > 0))) return value;
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT' && !(error instanceof SyntaxError)) throw error;
     }
@@ -252,9 +254,9 @@ async function fingerprint(root: string, tracked: readonly string[]): Promise<st
   return hash.digest('hex');
 }
 
-async function anchorFindings(scope: SourceScope, result: WorkflowResult, report: Report): Promise<void> {
+async function anchorFindings(scope: SourceScope, reviews: WorkflowResult['reviews'], report: Report): Promise<void> {
   const seen = new Set<string>();
-  for (const review of result.reviews) {
+  for (const review of reviews) {
     for (const finding of review.findings ?? []) {
       const source = await localSource(scope, finding.file);
       if (source === undefined || !Number.isSafeInteger(finding.line) || finding.line < 1 || finding.line > source.split('\n').length) {
@@ -266,6 +268,19 @@ async function anchorFindings(scope: SourceScope, result: WorkflowResult, report
       seen.add(key);
     }
   }
+}
+
+async function recoverReviews(snapshot: string, artifacts: string, runId: string, signal: AbortSignal): Promise<WorkflowResult['reviews']> {
+  const inspected = await command('inspect', process.execPath, [
+    'dist/cli.js', 'inspect', runId, '--journal-dir', join(artifacts, 'runs'), '--results', '--json',
+  ], snapshot, artifacts, signal, 15_000);
+  if (inspected.code !== 0) return [];
+  const journal = JSON.parse(await readFile(join(artifacts, 'inspect.log'), 'utf8')) as {
+    replayEntries: Array<{ status: string; label: string; value?: { findings?: Finding[] } }>;
+  };
+  return journal.replayEntries.flatMap(({ status, label, value }) =>
+    status === 'ok' && (label === 'Comportement' || label === 'Régressions') && Array.isArray(value?.findings)
+      ? [{ lane: label, findings: value.findings }] : []);
 }
 
 async function collectEvidence(scope: SourceScope, candidates: readonly string[]): Promise<Excerpt[]> {
@@ -407,13 +422,13 @@ async function cycle(options: Options, revision: string, artifacts: string, stat
     log(`Extraits soumis · ${excerpts.map(({ file, lastLine }) => `${file}:1–${lastLine}`).join(' · ')}`);
     const base = ['dist/cli.js', 'run', workflow, '--executor', options.executor, '--args', `@${inputs}`,
       '--journal-dir', join(artifacts, 'runs'), '--budget', String(options.budget), '--concurrency', '2',
-      '--timeout-ms', '240000', '--events', '--fail-on-agent-error'];
+      '--timeout-ms', String(options.timeout), '--events', '--fail-on-agent-error'];
     if (options.model) base.push('--model', options.model);
     const run = async (label: string, args: string[]) => {
       const observer = observeRun();
       const heartbeat = setInterval(observer.heartbeat, 20_000).unref();
       try {
-        const execution = await command(label, process.execPath, args, snapshot, artifacts, signal, 270_000, observer.line);
+        const execution = await command(label, process.execPath, args, snapshot, artifacts, signal, options.timeout + 30_000, observer.line);
         return { ...observer.finish(), execution };
       } finally {
         clearInterval(heartbeat);
@@ -424,13 +439,18 @@ async function cycle(options: Options, revision: string, artifacts: string, stat
     signal.throwIfAborted();
     if (!first.final) throw new Error('Le flux du workflow ne contient aucun résultat terminal.');
     log(`activité maximale ${first.peak} agent(s) · ${first.final.usage?.output ?? 'inconnus'} jetons de sortie`);
-    const result = first.final.result;
-    if (result?.version !== 1 || result.revision !== revision || result.focus !== options.focus) {
-      throw new Error(first.final.error?.message ?? 'Le rapport du workflow est absent ou incompatible.');
-    }
     report.snapshotUnchanged = start === await fingerprint(snapshot, tracked);
     if (!report.snapshotUnchanged) throw new Error('Les fichiers suivis ont changé dans la copie d’audit.');
-    await anchorFindings(sourceScope, result, report);
+    const result = first.final.result;
+    if (result?.version !== 1 || result.revision !== revision || result.focus !== options.focus) {
+      report.error = first.final.error?.message ?? 'Le rapport du workflow est absent ou incompatible.';
+      const reviews = first.final.runId ? await recoverReviews(snapshot, artifacts, first.final.runId, signal) : [];
+      signal.throwIfAborted();
+      await anchorFindings(sourceScope, reviews, report);
+      report.status = reviews.length ? 'partial' : 'failed';
+      return report;
+    }
+    await anchorFindings(sourceScope, result.reviews, report);
     if (result.recommendation) report.candidate = await preparePatch(sourceScope, result.recommendation, scratch, artifacts);
     const agents = first.final.agents ?? [];
     const succeeded = first.execution.code === 0 && first.final.status === 'completed' && first.final.exitCode === 0
@@ -474,7 +494,7 @@ async function main(options: Options, signal: AbortSignal): Promise<number> {
     process.stdout.write(usage);
     return 0;
   }
-  const key = createHash('sha256').update(JSON.stringify([options.model, options.budget])).digest('hex').slice(0, 12);
+  const key = createHash('sha256').update(JSON.stringify([options.model, options.budget, options.timeout])).digest('hex').slice(0, 12);
   const state = join(options.output, `${options.focus}-${options.executor}-${key}`);
   await mkdir(state, { recursive: true, mode: 0o700 });
   let completed = 0;
