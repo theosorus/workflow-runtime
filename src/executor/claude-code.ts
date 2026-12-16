@@ -339,13 +339,19 @@ export class ClaudeCodeExecutor implements Executor {
 }
 
 async function confirmClaudeExit(child: ChildProcess, exited: Promise<void>): Promise<boolean> {
-  if (await exitWithin(exited, 3_000)) return true;
-  child.kill('SIGKILL');
-  if (await exitWithin(exited, 1_000)) return true;
-  child.stdin?.destroy();
-  child.stdout?.destroy();
-  child.stderr?.destroy();
-  child.unref();
+  if (await exitWithin(exited, 3_000)) return child.signalCode === null;
+  try {
+    child.kill('SIGKILL');
+  } catch {
+    // An unsuccessful kill still requires an unconfirmed stop.
+  }
+  if (!await exitWithin(exited, 1_000)) {
+    child.stdin?.destroy();
+    child.stdout?.destroy();
+    child.stderr?.destroy();
+    child.unref();
+  }
+  // A signal can end the CLI before its own tools and children have shut down.
   return false;
 }
 
@@ -557,7 +563,7 @@ class ClaudeRunState {
       ...(observedModels.length === 0 ? {} : { observedModels }),
     };
     const fail = (error: AgentError): AgentResult => ({ status: 'error', error, ...base });
-    if (!stopped) return fail({ code: 'STOP_UNCONFIRMED', message: 'Claude Code did not confirm subprocess exit' });
+    if (!stopped) return fail({ code: 'STOP_UNCONFIRMED', message: 'Claude Code did not confirm a clean subprocess shutdown' });
     if (this.capabilityError !== undefined) return fail({ code: 'CAPABILITY', message: this.capabilityError });
     if (aborted) return fail({ code: 'ABORTED', message: 'aborted' });
     const result = this.final;

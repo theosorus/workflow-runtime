@@ -308,13 +308,17 @@ describe('Claude Code adapter: messages', () => {
     expect(sdk.closedCount()).toBe(1);
   });
 
-  it('waits for the SDK subprocess to exit before reporting an abort', () => withTempDir(async (dir) => {
+  it.each([
+    { mode: 'graceful', expected: 'ABORTED' },
+    { mode: 'signal', expected: 'STOP_UNCONFIRMED' },
+  ])('checks a $mode SDK subprocess shutdown before reporting an abort', ({ mode, expected }) => withTempDir(async (dir) => {
     const executable = join(dir, 'claude-fixture.mjs');
     const marker = join(dir, 'finished');
     await writeFile(executable, `#!/usr/bin/env node
 import { writeFileSync } from 'node:fs';
 import { createInterface } from 'node:readline';
 process.once('SIGTERM', () => setTimeout(() => {
+  if (process.env.DW_CLAUDE_EXIT_MODE === 'signal') process.kill(process.pid, 'SIGKILL');
   writeFileSync(process.env.DW_CLAUDE_EXIT_MARKER, 'finished');
   process.exit(0);
 }, 350));
@@ -333,13 +337,13 @@ createInterface({ input: process.stdin }).on('line', (line) => {
     const abort = new AbortController();
     const executor = new ClaudeCodeExecutor({
       pathToClaudeCodeExecutable: executable, settingSources: [],
-      env: { CLAUDE_CONFIG_DIR: dir, DW_CLAUDE_EXIT_MARKER: marker },
+      env: { CLAUDE_CONFIG_DIR: dir, DW_CLAUDE_EXIT_MARKER: marker, DW_CLAUDE_EXIT_MODE: mode },
       stderr: (line) => { if (line.includes('ready')) abort.abort(); },
     });
     const { ctx } = context();
     const result = await executor.run(request({ cwd: dir, signal: abort.signal }), ctx);
-    expect(result.error?.code).toBe('ABORTED');
-    expect(await readFile(marker, 'utf8')).toBe('finished');
+    expect(result.error?.code).toBe(expected);
+    if (mode === 'graceful') expect(await readFile(marker, 'utf8')).toBe('finished');
   }));
 
   it('never starts a query if cancelled while loading the SDK', async () => {
