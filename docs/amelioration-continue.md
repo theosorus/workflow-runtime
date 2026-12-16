@@ -45,3 +45,5 @@ node dist/cli.js inspect <runId> --journal-dir <dossier-du-cycle>/runs --results
 ```
 
 Le superviseur fournit un jeu borné d’extraits de la révision. Il privilégie les fichiers modifiés du périmètre, puis les fichiers signalés lors du cycle précédent. Le dossier de travail des agents contient ces extraits aux chemins et numéros de ligne d’origine. Le journal affiche les extraits transmis et l’activité observée pendant les attentes. Le rapport vérifie également l’intégrité de la copie et des extraits après le run et la reprise. Les rapports et journaux peuvent contenir des extraits du code.
+
+[Résultats du pilote et corrections vérifiées](audit-boucle-runtime.md)
