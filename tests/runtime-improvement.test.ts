@@ -59,7 +59,7 @@ describe('runtime improvement workflow', () => {
 });
 
 describe('runtime improvement monitor', () => {
-  it('keeps an audit finding from the durable journal when the run times out', async () => {
+  it('keeps durable findings after a timeout and prepares an applicable diff on the next revision', async () => {
     await withTempDir(async (temp) => {
       const repo = join(temp, 'repo');
       const paths = ['scripts', 'src/cli/studio', 'workflows'];
@@ -77,34 +77,66 @@ describe('runtime improvement monitor', () => {
       }));
       await writeFile(join(repo, 'build.js'), "import {mkdir,copyFile} from 'node:fs/promises';\nawait mkdir('dist'); await copyFile('stub.js','dist/cli.js');");
       await writeFile(join(repo, 'stub.js'), `
+        import {readFile} from 'node:fs/promises';
         if (process.argv[2] === 'inspect') {
           console.log(JSON.stringify({ replayEntries: [
             { status: 'ok', label: 'Régressions', value: { findings: [${JSON.stringify({ ...finding, line: 1 })}] } },
             { status: 'error', label: 'Comportement' },
           ] }));
-        } else {
+        } else if ((await readFile('src/cli/studio/run.ts','utf8')).includes('42')) {
           console.log(JSON.stringify({ type: 'run.start', runId: 'wf_probe' }));
           console.log(JSON.stringify({ type: 'run.result', runId: 'wf_probe', status: 'failed', exitCode: 1,
             error: { code: 'RUN_TIMEOUT', message: 'Audit timed out' },
           }));
           process.exitCode = 1;
+        } else {
+          const input = JSON.parse(await readFile(process.argv[process.argv.indexOf('--args') + 1].slice(1), 'utf8'));
+          if (input.previous[0]?.title !== ${JSON.stringify(finding.title)}) throw new Error('Previous findings missing');
+          console.log(JSON.stringify({ type: 'run.result', runId: 'wf_candidate', status: 'completed', exitCode: 0,
+            agents: [{ status: 'ok' }, { status: 'ok' }],
+            result: {
+              version: 1, focus: input.focus, revision: input.revision, reviews: [],
+              recommendation: { decision: 'proposer', file: 'src/cli/studio/run.ts',
+                reason: 'A change to review', before: 'export const answer = 43;', after: 'export const answer = 44;',
+                check: 'Check the exported constant' },
+            },
+          }));
         }
       `);
       await exec('git', ['init', '-q'], { cwd: repo });
-      await exec('git', ['add', '.'], { cwd: repo });
-      await exec('git', ['-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', '-c', 'commit.gpgsign=false',
-        '-c', 'core.hooksPath=/dev/null', 'commit', '-qm', 'fixture'], { cwd: repo });
+      const commit = async (label: string) => {
+        await exec('git', ['add', '.'], { cwd: repo });
+        await exec('git', ['-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', '-c', 'commit.gpgsign=false',
+          '-c', 'core.hooksPath=/dev/null', 'commit', '-qm', label], { cwd: repo });
+      };
+      await commit('fixture');
       const output = join(temp, 'reports');
       const result = await exec(process.execPath, ['scripts/improve-runtime.ts', '--output', output, '--replay'], { cwd: repo })
         .catch((error: { code: number; stdout: string }) => error);
       expect(result).toMatchObject({ code: 1 });
-      const summary = JSON.parse(result.stdout.trim()) as { path: string };
+      const summary = JSON.parse(result.stdout.trim()) as { path: string; revision: string };
       const report = JSON.parse(await readFile(summary.path, 'utf8')) as unknown;
       expect(report).toMatchObject({
         status: 'partial', snapshotUnchanged: true, error: 'Audit timed out',
         run: { runId: 'wf_probe' }, findings: [{ file: finding.file, line: 1, lane: 'Régressions' }],
       });
       expect(report).not.toHaveProperty('replay');
+      const duplicate = await exec(process.execPath, ['scripts/improve-runtime.ts', '--output', output], { cwd: repo })
+        .catch((error: { code: number; stdout: string }) => error);
+      expect(duplicate).toMatchObject({ code: 1 });
+      expect(JSON.parse(duplicate.stdout.trim())).toMatchObject({ status: 'partial', path: summary.path, reused: true });
+
+      const checkedFile = join(repo, 'src/cli/studio/run.ts');
+      await writeFile(checkedFile, 'export const answer = 43;\n');
+      await commit('change');
+      const candidate = await exec(process.execPath, ['scripts/improve-runtime.ts', '--output', output], { cwd: repo });
+      const candidatePath = (JSON.parse(candidate.stdout.trim()) as { path: string }).path;
+      expect(JSON.parse(await readFile(candidatePath, 'utf8'))).toMatchObject({
+        status: 'completed', previousRevision: summary.revision,
+        candidate: { status: 'prepared', patch: 'candidate.patch', file: finding.file },
+      });
+      expect(await readFile(join(candidatePath, '..', 'candidate.patch'), 'utf8')).toContain('+export const answer = 44;');
+      expect(await readFile(checkedFile, 'utf8')).toBe('export const answer = 43;\n');
     });
   }, 15_000);
 });

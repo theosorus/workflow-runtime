@@ -200,16 +200,22 @@ async function git(root: string, ...args: string[]): Promise<string> {
   return stdout;
 }
 
+async function readReport(path: string): Promise<Report | undefined> {
+  try {
+    const report = JSON.parse(await readFile(path, 'utf8')) as Report | null;
+    return report?.version === 1 ? report : undefined;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT' && !(error instanceof SyntaxError)) throw error;
+    return undefined;
+  }
+}
+
 async function previousReport(root: string, state: string, revision: string): Promise<Report | undefined> {
   const ancestors = (await git(root, 'log', '-n', '15', '--format=%H', revision)).trim().split('\n').slice(1);
   for (const ancestor of ancestors) {
-    try {
-      const value = JSON.parse(await readFile(join(state, ancestor, 'report.json'), 'utf8')) as Report;
-      if (value.version === 1 && value.revision === ancestor
-        && (value.status === 'completed' || (value.status === 'partial' && value.findings.length > 0))) return value;
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'ENOENT' && !(error instanceof SyntaxError)) throw error;
-    }
+    const value = await readReport(join(state, ancestor, 'report.json'));
+    if (value?.revision === ancestor
+      && (value.status === 'completed' || (value.status === 'partial' && value.findings.length > 0))) return value;
   }
   return undefined;
 }
@@ -515,6 +521,14 @@ async function main(options: Options, signal: AbortSignal): Promise<number> {
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
         log(`Révision ${revision.slice(0, 12)} déjà prise en charge · ${path}`);
+        if (!options.watch) {
+          const reportPath = join(path, 'report.json');
+          const existing = await readReport(reportPath);
+          process.stdout.write(JSON.stringify({
+            status: existing?.status ?? 'claimed', revision, path: reportPath, runId: existing?.run?.runId, reused: true,
+          }) + '\n');
+          return existing?.status === 'completed' ? 0 : 1;
+        }
       }
       if (artifacts) {
         log(`Audit ${options.focus} · ${revision.slice(0, 12)} · ${options.executor}${options.model ? ' / ' + options.model : ''}`);
