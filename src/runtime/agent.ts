@@ -400,6 +400,7 @@ async function attemptLoop(call: PreparedCall, cwd: string, usage: Usage, progre
       signal: run.signal,
       ...(call.model === undefined ? {} : { model: call.model }),
       ...(call.allowedModels === undefined ? {} : { allowedModels: call.allowedModels }),
+      ...(run.budgetTotal === null ? {} : { budget: run.budgetTotal }),
       ...(options.effort === undefined ? {} : { effort: options.effort }),
       ...(schema === undefined ? {} : { schema: schema.schema }),
       ...(options.agentType === undefined ? {} : { agentType: options.agentType }),

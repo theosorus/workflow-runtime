@@ -66,6 +66,8 @@ export interface AgentRequest {
   model?: string;
   /** Explicit model policy from the runtime, where available. */
   allowedModels?: readonly string[];
+  /** Workflow output-token ceiling, if token accounting constrains this run. */
+  budget?: number;
   effort?: Effort;
   /** Working directory of the agent: the run cwd, or a git worktree. */
   cwd: string;

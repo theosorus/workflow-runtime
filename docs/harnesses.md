@@ -1,6 +1,6 @@
 # Harnais de la V1
 
-Trois harnais seulement : Claude Code, Codex, OpenCode (D4). Claude Code et OpenCode sont branchés en premier (D18), par leurs SDK. Le contrat commun (Q4) est décrit dans `architecture.md`, section "Contrat Executor".
+Trois harnais seulement : Claude Code, Codex, OpenCode (D4). Claude Code et OpenCode utilisent leurs SDK (D18). Codex utilise le protocole de son App Server. Le contrat commun (Q4) est décrit dans `architecture.md`, section "Contrat Executor".
 
 Tout ce qui suit a été vérifié le 2026-12-15, sauf mention contraire : versions avec `npm view`, options dans les fichiers `.d.ts` installés, comportement d'OpenCode dans le bundle JavaScript du binaire installé (lu avec `strings`, jamais recopié), essais réels en fin de document.
 
@@ -10,7 +10,7 @@ Tout ce qui suit a été vérifié le 2026-12-15, sauf mention contraire : versi
 | --- | --- | --- | --- | --- |
 | Claude Code | `@anthropic-ai/claude-agent-sdk` | 0.3.348 | 2026-12-15 | `claude` 2.1.348 |
 | OpenCode | `@opencode-ai/sdk` | 1.19.6 | 2026-11-17 | `opencode` 1.18.31 (Homebrew) |
-| Codex | `@openai/codex-sdk` | 0.177.4 (non installé, D18) | | |
+| Codex | App Server v2 intégré au CLI | | | `codex` 0.172.0 |
 
 - Le Claude Agent SDK embarque son propre binaire Claude Code dans un paquet optionnel par plateforme (`@anthropic-ai/claude-agent-sdk-darwin-arm64`, 327 Mo décompressé) ; l'adaptateur l'utilise par défaut, `pathToClaudeCodeExecutable` permet de prendre un autre binaire. Ses dépendances pairs (`zod` ^4, `@anthropic-ai/sdk` >= 0.93.0, `@modelcontextprotocol/sdk` ^1.29) sont installées par npm : `zod` 4.6.7, `@anthropic-ai/sdk` 1.21.0, `@modelcontextprotocol/sdk` 1.32.2. D'après son README, l'entrée principale les embarque ; l'adaptateur n'en importe que des types.
 - `@opencode-ai/sdk` dépend de `cross-spawn` 7.0.6, qui a trois alertes critiques `npm audit`, toutes propres à Windows (injection de commande ou d'argument). L'adaptateur n'utilise pas le lanceur du SDK (il lance `opencode serve` avec `node:child_process`).
@@ -74,7 +74,14 @@ Le 2026-12-16, après la revue, le mini-workflow sur `opencode/big-pickle` a de 
 
 ## Codex
 
-Pas encore branché (D18). Points à reprendre de la même façon : sortie structurée (`--output-schema` en CLI d'après `@fish59fish/dynamic-workflows`), modes de sandbox pour la lecture seule, usage en streaming du SDK, endpoint personnalisé.
+Le 2026-12-16, l’adaptateur a été vérifié avec les types v2 générés par `codex` 0.172.0. Il démarre `codex app-server` sur stdio et ouvre un thread par tentative dans le répertoire de l’agent, worktree compris. L’App Server livre les mises à jour d’usage pendant le tour et confirme son interruption. Le SDK TypeScript 0.177.4 livre l’usage via `turn.completed`. [Protocole App Server](https://learn.chatgpt.com/docs/app-server) · [Événements du SDK TypeScript](https://github.com/openai/codex/blob/rust-v0.177.4/sdk/typescript/src/events.ts)
+
+- `model` est transmis au thread et les niveaux d’effort nommés au tour. Avec une liste de modèles autorisés, l’adaptateur compare le modèle renvoyé avant de lancer le tour et l’interrompt si Codex annonce un modèle non autorisé. Un budget ou une liste de modèles impose de désactiver la délégation. L’adaptateur vérifie la configuration effective du thread avant `turn/start`. Dans les autres runs, une délégation déclenche `USAGE_INCOMPLETE`, car les sous-agents comptabilisent leur usage séparément. [Protocole App Server](https://learn.chatgpt.com/docs/app-server) · [Configuration Codex](https://learn.chatgpt.com/docs/config-file/config-reference)
+- Le runtime applique `read-only` ou `workspace-write` et la politique d’approbation `never`. Le sandbox en lecture seule couvre les outils locaux de Codex. Les hooks et les outils MCP configurés peuvent encore avoir des effets de bord, donc un tel appel émet `permission.gap` et compte comme écrivain pour D15. Les listes d’outils par agent produisent également un `permission.gap`. [Protocole App Server](https://learn.chatgpt.com/docs/app-server) · [Hooks Codex](https://learn.chatgpt.com/docs/hooks)
+- Les schémas simples à objets fermés et propriétés obligatoires sont envoyés via `outputSchema`. Le runtime valide tous les schémas avec Ajv et relance une réponse invalide. `thread/tokenUsage/updated` alimente le budget avec l’usage du thread, y compris le raisonnement dans les jetons de sortie. Le coût en dollars et les dates de réinitialisation restent absents lorsque le protocole ne les fournit pas. [Protocole App Server](https://learn.chatgpt.com/docs/app-server)
+- L’adaptateur charge le profil local de Codex. Pour un fournisseur personnalisé, utilise la configuration de Codex ou passe les variables d’environnement nécessaires dans `CodexExecutor({ env })`. [Configuration Codex](https://learn.chatgpt.com/docs/config-file/config-reference)
+
+L’essai hors ligne avec le vrai binaire a ouvert un thread et confirmé l’interruption d’un tour. Les tests du runtime simulent le protocole sur stdio pour vérifier le résultat, l’activité, les permissions, la comptabilité et la perte de connexion.
 
 ## Hors V1
 

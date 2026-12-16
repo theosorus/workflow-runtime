@@ -1,6 +1,6 @@
 # workflow-runtime
 
-Runtime local pour exécuter des scripts de dynamic workflows sur Claude Code et OpenCode. Le noyau inclut le CLI `dw`, un journal persistant pour reprendre un run et un exécuteur factice pour tester un script. L’adaptateur Codex est prévu pour une étape ultérieure.
+Runtime local pour exécuter des scripts de dynamic workflows sur Claude Code, Codex et OpenCode. Le noyau inclut le CLI `dw`, un journal persistant pour reprendre un run et un exécuteur factice pour tester un script.
 
 ## Utilisation
 
@@ -20,9 +20,12 @@ Par défaut, `dw run` utilise l’exécuteur factice et affiche le résultat en 
 
 ```sh
 node dist/cli.js run mon-workflow.js --executor claude-code
+node dist/cli.js run mon-workflow.js --executor codex --events
 node dist/cli.js run mon-workflow.js --executor opencode \
   --permissions '{"executors":{"opencode":{"enabled":true,"models":["opencode/big-pickle"],"defaultModel":"opencode/big-pickle"}}}'
 ```
+
+Pour Codex, installe `codex` sur le `PATH` et configure ton compte ou ton fournisseur dans Codex. L’API TypeScript expose `CodexExecutor` avec les options `executable` et `env`. [Fonctionnement de l’adaptateur Codex](docs/harnesses.md#codex)
 
 Avec `--journal-dir`, le run est enregistré dans `<dossier>/<runId>/journal.jsonl`. `--resume <runId>` relance le script sous le même identifiant et applique les règles d’invalidation D15. Pour une reprise à l’identique, réutilise les mêmes options de harnais et de modèle. [Journal et reprise](docs/architecture.md#journal-et-reprise)
 

@@ -9,6 +9,7 @@ import { ScriptLoadError, WorkflowError, errorInfo } from './errors.js';
 import type { RunStatus } from './events/types.js';
 import { validatePermissionsConfig, type PermissionsConfig } from './executor/authorization.js';
 import { ClaudeCodeExecutor } from './executor/claude-code.js';
+import { CodexExecutor } from './executor/codex.js';
 import { FakeExecutor } from './executor/fake.js';
 import { OpenCodeExecutor } from './executor/opencode.js';
 import type { Executor } from './executor/types.js';
@@ -26,7 +27,7 @@ const USAGE = `Usage: dw run <script> [--args <json|@file>] [--executor <id>]...
        dw inspect <runId> --journal-dir <dir> [--results]
 
 Runs a workflow script and prints the run as JSON.
-  --executor <id>        harness of the agents: claude-code, opencode or fake
+  --executor <id>        harness of the agents: claude-code, codex, opencode or fake
                          (repeatable; the first one is the default executor;
                          default: fake, which spends nothing)
   --permissions <json>   allowed executors and models (D5):
@@ -46,6 +47,7 @@ Runs a workflow script and prints the run as JSON.
 const BUILTIN_EXECUTORS: Record<string, () => Executor> = {
   fake: () => new FakeExecutor(),
   'claude-code': () => new ClaudeCodeExecutor(),
+  codex: () => new CodexExecutor(),
   opencode: () => new OpenCodeExecutor(),
 };
 

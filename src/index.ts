@@ -40,6 +40,7 @@ export {
   type ClaudeQueryFunction,
   type ClaudeQueryHandle,
 } from './executor/claude-code.js';
+export { CodexExecutor, CODEX_CAPABILITIES, type CodexExecutorOptions } from './executor/codex.js';
 export {
   OpenCodeExecutor,
   OPENCODE_CAPABILITIES,

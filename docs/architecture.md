@@ -121,9 +121,10 @@ Règles communes aux deux adaptateurs :
 
 ### Adaptateurs
 
-`ClaudeCodeExecutor` (id `claude-code`) et `OpenCodeExecutor` (id `opencode`). Le détail de ce que chacun traduit, les trous et les essais réels sont dans `harnesses.md`. En bref :
+Le runtime expose `ClaudeCodeExecutor` (`claude-code`), `CodexExecutor` (`codex`) et `OpenCodeExecutor` (`opencode`). Les garanties et les essais de chaque harnais sont décrits dans [harnesses.md](harnesses.md).
 
 - Claude Code : un `query()` du Claude Agent SDK par agent ; écriture en `acceptEdits` ; lecture seule par la liste des outils intégrés et sans MCP ; sortie structurée native ; usage en direct par les événements de flux ; arrêt par `AbortController`.
+- Codex ouvre un tour par tentative via l’App Server sur stdio. Il relaie l’usage cumulé pendant le tour et attend l’événement terminal lors d’une interruption. Il applique le sandbox de Codex et signale les limites de la lecture seule et des listes d’outils. Le runtime valide les sorties JSON et relance si nécessaire.
 - OpenCode : un serveur `opencode serve` par exécuteur (ou un serveur donné), une session par agent avec ses règles de permission ; lecture seule par une règle `*` refusée puis les outils de lecture permis ; sortie structurée native ; usage en direct par `message.updated` ; fin détectée par les événements et, en secours, par sondage ; demandes d'approbation refusées ; arrêt par `session.abort`.
 - Endpoints personnalisés : option `env` (ajoutée à l'environnement, rien n'est retiré) pour les deux, option `config` (configuration de fournisseur) pour OpenCode.
 

@@ -109,9 +109,13 @@ describe('dw run', () => {
       expect(badConfig.code).toBe(1);
       expect(JSON.parse(badConfig.stdout).error.code).toBe('INVALID_ARGS');
 
-      const unknown = await cli(['run', file, '--executor', 'codex']);
+      const unknown = await cli(['run', file, '--executor', 'unknown']);
       expect(unknown.code).toBe(2);
-      expect(unknown.stderr).toContain('unknown executor codex');
+      expect(unknown.stderr).toContain('unknown executor unknown');
+
+      const codex = await cli(['run', file, '--executor', 'codex', '--permissions', '{"executors":{}}']);
+      expect(codex.code).toBe(1);
+      expect(JSON.parse(codex.stdout).error.message).toContain('executor "codex" is not enabled');
     });
   });
 
