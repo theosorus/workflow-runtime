@@ -19,6 +19,7 @@ export interface AssistantSpec {
   tokens?: { input?: number; output?: number; reasoning?: number; cacheRead?: number; cacheWrite?: number };
   cost?: number;
   structured?: unknown;
+  finish?: 'stop' | 'tool-calls' | 'unknown';
   error?: unknown;
   tools?: { callID: string; tool: string; input: Record<string, unknown>; output?: string; error?: string }[];
   providerID?: string;
@@ -59,7 +60,7 @@ export class Turn {
         reasoning: spec.tokens?.reasoning ?? 0,
         cache: { read: spec.tokens?.cacheRead ?? 0, write: spec.tokens?.cacheWrite ?? 0 },
       },
-      finish: 'stop',
+      finish: spec.finish ?? 'stop',
       ...(spec.structured === undefined ? {} : { structured: spec.structured }),
       ...(spec.error === undefined ? {} : { error: spec.error }),
     } as unknown as Message;

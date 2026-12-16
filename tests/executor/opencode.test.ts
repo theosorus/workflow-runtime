@@ -164,11 +164,11 @@ describe('OpenCode adapter: one agent', () => {
     ]);
   });
 
-  it('asks for native structured output and returns it', async () => {
+  it('returns native structured output when OpenCode finishes with a tool call', async () => {
     const { fake, executor } = setup((fake) => {
       fake.behavior = (turn) => {
         turn.busy();
-        turn.assistant({ structured: { answer: 'pong' } });
+        turn.assistant({ structured: { answer: 'pong' }, finish: 'tool-calls' });
         turn.idle();
       };
     });

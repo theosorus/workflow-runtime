@@ -712,8 +712,9 @@ class SessionWatcher {
       try {
         messages = await this.readSession(this.root, signal);
         const last = messages.at(-1)?.info;
+        // StructuredOutput is a terminal tool call once the server has saved its value.
         if (last?.role === 'assistant' && last.time.completed !== undefined &&
-          (last.error !== undefined || (last.finish !== 'tool-calls' && last.finish !== 'unknown'))) {
+          (last.error !== undefined || last.structured !== undefined || (last.finish !== 'tool-calls' && last.finish !== 'unknown'))) {
           await this.discoverSessions(signal);
           if (this.sessions.size === 1 || (await this.runningSessions(signal)).length === 0) return { messages };
           idleChecks = 0;
