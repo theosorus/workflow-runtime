@@ -1,8 +1,19 @@
 import { describe, expect, it } from 'vitest';
 import { FakeExecutor } from '../../src/executor/fake.js';
+import { translateClaudePermissions } from '../../src/executor/claude-code.js';
+import { translateOpenCodePermissions } from '../../src/executor/opencode.js';
+import { resolveTool } from '../../src/executor/tools.js';
 import { eventsOf, run } from '../helpers.js';
 
 describe('permission gaps (D6)', () => {
+  it('treats inherited object names as native tools in both permission translators', () => {
+    const allow = ['constructor', '__proto__'];
+    expect(resolveTool('Agent')).toEqual({ kind: 'abstract', tool: 'task', name: 'Agent' });
+    for (const name of allow) expect(resolveTool(name)).toEqual({ kind: 'native', name });
+    const permissions = { mode: 'write', tools: { allow } } as const;
+    expect(translateClaudePermissions(permissions).tools).toEqual(allow);
+    expect(translateOpenCodePermissions(permissions).grant).toEqual(allow);
+  });
   it('signals read-only on an executor that cannot enforce it, runs the agent, and counts it as a writer', async () => {
     const executor = new FakeExecutor({ capabilities: { enforceReadOnly: false } });
     const result = await run("return await agent('look', { dw: { permissions: { mode: 'read-only' } } })", { executor });

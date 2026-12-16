@@ -41,7 +41,7 @@ export type ResolvedTool = { kind: 'abstract'; tool: AbstractTool; name: string 
 export function resolveTool(name: string): ResolvedTool {
   const lower = name.toLowerCase();
   if ((ABSTRACT_TOOLS as readonly string[]).includes(lower)) return { kind: 'abstract', tool: lower as AbstractTool, name };
-  const alias = ALIASES[lower];
+  const alias = Object.hasOwn(ALIASES, lower) ? ALIASES[lower] : undefined;
   if (alias !== undefined) return { kind: 'abstract', tool: alias, name };
   return { kind: 'native', name };
 }
