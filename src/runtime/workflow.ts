@@ -1,5 +1,5 @@
 import { dirname, resolve } from 'node:path';
-import { WorkflowError, errorInfo, isErrorCode, type ErrorInfo } from '../errors.js';
+import { WorkflowError, errorInfo, isErrorCode, type ErrorInfo, type ScriptIssue } from '../errors.js';
 import { loadScript, loadScriptFile, type LoadedScript } from '../script/load.js';
 import { toHost } from '../vm/marshal.js';
 import { Sandbox, type SandboxBridge } from '../vm/sandbox.js';
@@ -13,13 +13,39 @@ import type { Scope } from './scope.js';
 export class ScriptRuntimeError extends WorkflowError {
   /** Stack trace from the script realm, with script line numbers. */
   readonly scriptStack: string | undefined;
+  readonly issue: ScriptIssue;
 
-  constructor(workflowName: string, thrown: unknown) {
+  constructor(workflowName: string, thrown: unknown, script?: Pick<LoadedScript, 'filename' | 'source'>) {
     const info = errorInfo(thrown);
     super(isErrorCode(info.code) ? info.code : 'SCRIPT_ERROR',
       `workflow "${workflowName}" failed: ${info.name}: ${info.message}`, { name: 'ScriptRuntimeError' });
     this.scriptStack = readStack(thrown);
+    this.issue = {
+      code: this.code,
+      message: info.name === 'Error' ? info.message : [info.name, info.message].join(' · '),
+      ...scriptLocation(this.scriptStack, script),
+    };
   }
+}
+
+/** Report only frames in the current script. An unrelated VM frame cannot locate a user edit. */
+function scriptLocation(stack?: string, script?: Pick<LoadedScript, 'filename' | 'source'>): Pick<ScriptIssue, 'line' | 'column'> {
+  if (!stack || !script) return {};
+  for (const frame of stack.split('\n').slice(1)) {
+    const location = frame.trim();
+    if (!location.startsWith('at ')) continue;
+    const index = location.lastIndexOf(script.filename + ':');
+    if (index < 0) continue;
+    const prefix = location.slice(0, index);
+    if (prefix !== 'at ' && prefix !== 'at async ' && !prefix.endsWith(' (')) continue;
+    const match = /^:(\d+):(\d+)\)?$/u.exec(location.slice(index + script.filename.length));
+    if (!match) continue;
+    const line = Number(match[1]);
+    const column = Number(match[2]) - 1;
+    const text = script.source.split(/\r\n|[\r\n\u2028\u2029]/u)[line - 1];
+    if (text !== undefined && column >= 0 && column <= text.length) return { line, column };
+  }
+  return {};
 }
 
 /**
@@ -48,7 +74,7 @@ export async function executeWorkflow(
   holder.sandbox = sandbox;
   const body = sandbox.compile(script.body, script.filename);
   const settled = await run.scopes.run(scope, () => sandbox.invoke(body));
-  if (!settled.ok) throw new ScriptRuntimeError(script.meta.name, settled.value);
+  if (!settled.ok) throw new ScriptRuntimeError(script.meta.name, settled.value, script);
   return toHost(settled.value);
 }
 

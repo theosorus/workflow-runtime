@@ -103,6 +103,31 @@ describe('dw run', () => {
     expect(JSON.parse(stdout).error.code).toBe('INVALID_ARGS');
   });
 
+  it('locates a thrown error in the submitted script for JSON and NDJSON clients', async () => {
+    await withTempDir(async (dir) => {
+      const filename = join(dir, 'équipe (v1) 🌿.js');
+      await writeFile(filename, [META, 'function check() {', '  throw new Error("Pièce absente");', '}', 'check();'].join('\r\n'));
+      for (const format of ['json', 'ndjson']) {
+        const { code, stdout } = await cli(['run', filename, '--simulate', '--format', format, '--no-journal']);
+        expect(code).toBe(1);
+        const output = format === 'json' ? JSON.parse(stdout) : records(stdout).at(-1);
+        expect(output).toMatchObject({
+          status: 'failed',
+          error: { code: 'SCRIPT_ERROR', issues: [{ line: 3, column: 8, message: 'Pièce absente' }] },
+        });
+      }
+    });
+  });
+
+  it('keeps thrown values without a script stack usable without guessing a line', async () => {
+    await withTempDir(async (dir) => {
+      const file = join(dir, 'message.js');
+      await writeFile(file, script("throw 'Arrêt demandé';"));
+      const { stdout } = await cli(['run', file, '--simulate', '--format', 'json', '--no-journal']);
+      expect(JSON.parse(stdout).error.issues).toEqual([{ code: 'SCRIPT_ERROR', message: 'Arrêt demandé' }]);
+    });
+  });
+
   it('persists the run with --journal-dir and resumes it with --resume', async () => {
     await withTempDir(async (dir) => {
       const file = join(dir, 'wf.js');

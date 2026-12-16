@@ -515,7 +515,12 @@ function describeFailure(error: unknown): RunPayload {
       executionId: error.executionId,
       ...(error.simulated === undefined ? {} : { simulated: error.simulated }),
       status: error.status,
-      error: { code: error.code, message: error.message, ...(error.scriptStack ? { stack: error.scriptStack } : {}) },
+      error: {
+        code: error.code,
+        message: error.message,
+        ...(error.scriptStack ? { stack: error.scriptStack } : {}),
+        ...(error.scriptIssue ? { issues: [error.scriptIssue] } : {}),
+      },
       usage: error.usage,
       logs: error.logs,
       agents: error.agents,

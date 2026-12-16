@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { readFile, realpath } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { serialize } from 'node:v8';
-import { WorkflowError, errorInfo } from './errors.js';
+import { WorkflowError, errorInfo, type ScriptIssue } from './errors.js';
 import type { RunEventListener, RunStatus } from './events/types.js';
 import { createAuthorizer, validatePermissionsConfig, type PermissionsConfig } from './executor/authorization.js';
 import { FakeExecutor } from './executor/fake.js';
@@ -22,7 +22,7 @@ import {
 } from './runtime/context.js';
 import { canonicalJson, sha256 } from './runtime/hash.js';
 import { Scope } from './runtime/scope.js';
-import { executeWorkflow } from './runtime/workflow.js';
+import { executeWorkflow, ScriptRuntimeError } from './runtime/workflow.js';
 import { gitHead } from './runtime/worktree.js';
 import { loadScript, loadScriptFile, type LoadedScript } from './script/load.js';
 
@@ -110,6 +110,7 @@ export class RunFailedError extends WorkflowError {
   readonly issues: RunIssue[];
   readonly racyScopes: string[];
   readonly scriptStack: string | undefined;
+  readonly scriptIssue?: ScriptIssue;
 
   constructor(run: RunContext, status: Exclude<RunStatus, 'completed'>, cause: unknown) {
     const info = errorInfo(cause);
@@ -129,6 +130,7 @@ export class RunFailedError extends WorkflowError {
     this.racyScopes = [...run.racyScopes];
     const stack = (cause as { scriptStack?: unknown } | null)?.scriptStack;
     this.scriptStack = typeof stack === 'string' ? stack : undefined;
+    if (cause instanceof ScriptRuntimeError) this.scriptIssue = cause.issue;
   }
 }
 
