@@ -49,7 +49,7 @@ export class CodexExecutor implements Executor {
     const gaps = permissionGaps(input.permissions, this.capabilities);
     for (const gap of gaps) {
       if (gap.kind === 'read-only') {
-        gap.message = 'The Codex read-only sandbox covers file and shell tools. Configured hooks or MCP tools can still write.';
+        gap.message = 'Codex limite les fichiers et le terminal à la lecture seule. Les hooks et les outils MCP configurés peuvent encore écrire.';
       } else {
         gap.tools = [...new Set([...(allowList(input.permissions.tools) ?? []), ...denyList(input.permissions.tools)])];
       }

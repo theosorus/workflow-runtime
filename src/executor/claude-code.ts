@@ -187,24 +187,24 @@ export function translateClaudePermissions(permissions: AgentPermissions): Claud
     gaps.push({
       kind: 'tool-lists',
       tools: refused,
-      message: `not granted in read-only mode, these tools can write or are not known to be read-only: ${refused.join(', ')}`,
+      message: `Outils refusés en lecture seule car ils peuvent écrire ou n’offrent aucune garantie · ${refused.join(', ')}`,
     });
   }
   if (unknown.length > 0) {
-    gaps.push({ kind: 'tool-lists', tools: unknown, message: `no Claude Code equivalent, not granted: ${unknown.join(', ')}` });
+    gaps.push({ kind: 'tool-lists', tools: unknown, message: `Outils refusés faute d’équivalent dans Claude Code · ${unknown.join(', ')}` });
   }
   if (mcpAllowed.length > 0) {
     gaps.push({
       kind: 'tool-lists',
       tools: mcpAllowed,
       message:
-        'Claude Code cannot hide the MCP tools left out of an allow list that names some MCP tools: the others stay available, subject to the permission rules of the settings',
+        'Claude Code ne peut pas masquer uniquement les outils MCP absents de cette liste. Les autres restent disponibles selon les permissions des réglages.',
     });
   }
   if (readOnly) {
     gaps.push({
       kind: 'read-only',
-      message: 'Claude Code restricts the agent tools, but configured hooks may still write; the journal treats this agent as a writer',
+      message: 'Claude Code limite les outils de l’agent. Les hooks configurés peuvent encore écrire. Le journal en tient compte à la reprise.',
     });
   }
 

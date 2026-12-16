@@ -20,7 +20,7 @@ export function permissionGaps(permissions: AgentPermissions, capabilities: Exec
   if (permissions.mode === 'read-only' && !capabilities.enforceReadOnly) {
     gaps.push({
       kind: 'read-only',
-      message: 'read-only mode requested but the executor cannot enforce it; the agent is treated as a writer',
+      message: 'La lecture seule demandée ne peut pas être garantie. Le journal considère que cet agent peut écrire.',
     });
   }
   const tools = permissions.tools;
@@ -28,7 +28,7 @@ export function permissionGaps(permissions: AgentPermissions, capabilities: Exec
   if (tools && (tools.allow !== undefined || (tools.deny?.length ?? 0) > 0) && !capabilities.toolLists) {
     gaps.push({
       kind: 'tool-lists',
-      message: 'tool allow/deny lists requested but the executor cannot apply them',
+      message: 'Ce moteur ne peut pas appliquer les listes d’outils autorisés ou interdits.',
     });
   }
   return gaps;

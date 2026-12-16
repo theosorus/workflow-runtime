@@ -160,22 +160,22 @@ export function translateOpenCodePermissions(permissions: AgentPermissions): Ope
     gaps.push({
       kind: 'tool-lists',
       tools: refused,
-      message: `not granted in read-only mode, these tools can write or are not known to be read-only: ${refused.join(', ')}`,
+      message: `Outils refusés en lecture seule car ils peuvent écrire ou n’offrent aucune garantie · ${refused.join(', ')}`,
     });
   }
-  if (unknown.length > 0) gaps.push({ kind: 'tool-lists', tools: unknown, message: `no OpenCode equivalent, not granted: ${unknown.join(', ')}` });
+  if (unknown.length > 0) gaps.push({ kind: 'tool-lists', tools: unknown, message: `Outils refusés faute d’équivalent dans OpenCode · ${unknown.join(', ')}` });
   if (allowedEditLike.length === 1 && grant.has('edit')) {
     gaps.push({
       kind: 'tool-lists',
       tools: allowedEditLike,
-      message: `OpenCode grants edit, write and apply_patch together (permission 'edit'): allowing ${allowedEditLike[0]} allows all three`,
+      message: `Dans OpenCode, autoriser ${allowedEditLike[0]} autorise ensemble edit, write et apply_patch.`,
     });
   }
   if (deniedEditLike.length === 1) {
     gaps.push({
       kind: 'tool-lists',
       tools: deniedEditLike,
-      message: `OpenCode denies edit, write and apply_patch together (permission 'edit'): denying ${deniedEditLike[0]} denies all three`,
+      message: `Dans OpenCode, interdire ${deniedEditLike[0]} interdit ensemble edit, write et apply_patch.`,
     });
   }
   return { restrictive: readOnly || allow !== undefined, grant: [...grant], deny: [...deny], gaps, readOnly };
@@ -257,14 +257,14 @@ export class OpenCodeExecutor implements Executor {
     if (plan.readOnly) {
       plan.gaps.push({
         kind: 'read-only',
-        message: 'OpenCode restricts agent tools, but inherited plugins may write; the journal treats this agent as a writer',
+        message: 'OpenCode limite les outils de l’agent. Les extensions héritées peuvent encore écrire. Le journal en tient compte à la reprise.',
       });
     }
     if (input.allowedModels !== undefined && plan.grant.includes('task')) {
       plan.gaps.push({
         kind: 'tool-lists',
         tools: ['task'],
-        message: 'OpenCode delegation is disabled with a model allowlist because subagents can select their own models',
+        message: 'La liste des modèles autorisés désactive la délégation dans OpenCode, car les sous-agents choisissent leur propre modèle.',
       });
     }
     if (input.mcpServers !== undefined) {
