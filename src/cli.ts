@@ -1,10 +1,18 @@
 #!/usr/bin/env node
-import { readFile, stat } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, stat } from 'node:fs/promises';
 import { realpathSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
+import { commandHelp, isCommand, type Command } from './cli/help.js';
+import { listWorkflowRuns } from './cli/history.js';
+import { renderHistory, renderInspection } from './cli/journal-view.js';
 import { prepareWorkflowResult } from './cli/json-result.js';
+import { checkScript, chooseCommand, demoSource, writeStarter } from './cli/onboarding.js';
 import { CliOutput } from './cli/output.js';
+import { errorBlock, RunView, type RunPayload } from './cli/run-view.js';
+import { heading, oneLine, palette, shellArg, terminalText, type Paint } from './cli/terminal.js';
 import { ScriptLoadError, WorkflowError, errorInfo } from './errors.js';
 import type { RunStatus } from './events/types.js';
 import { validatePermissionsConfig, type PermissionsConfig } from './executor/authorization.js';
@@ -20,29 +28,27 @@ export interface CliIo {
   /** May return a promise to hold further writes until the destination is ready. */
   stdout: (text: string) => unknown;
   stderr: (text: string) => void;
+  terminal?: {
+    color: boolean;
+    stderrColor?: boolean;
+    columns?: () => number;
+    choose?: (signal?: AbortSignal) => Promise<string[] | undefined>;
+  };
 }
 
-const USAGE = `Usage: dw run <script> [--args <json|@file>] [--executor <id>]... [--permissions <json|@file>]
-              [--journal-dir <dir> [--resume <runId>]] [--events]
-       dw inspect <runId> --journal-dir <dir> [--results]
-
-Runs a workflow script and prints the run as JSON.
-  --executor <id>        harness of the agents: claude-code, codex, opencode or fake
-                         (repeatable; the first one is the default executor;
-                         default: fake, which spends nothing)
-  --permissions <json>   allowed executors and models (D5):
-                         {"executors":{"<id>":{"enabled":true,"models":"*"}}}
-  --events               stream versioned NDJSON, ending with a run.result record
-  --budget <tokens>      stop starting agents once this many output tokens are spent
-  --concurrency <count>  maximum agents running at once
-  --cwd <dir>            working directory of the agents
-  --timeout-ms <ms>      time limit for the run
-  --fail-on-agent-error  return exit code 1 if an agent or combinator branch errored
-  --journal-dir <dir>    persist the run in <dir>/<runId>/journal.jsonl
-  --resume <runId>       resume that run from its journal (needs --journal-dir);
-                         saved results are reused where it is safe (D15)
-  --resume-context <id>  non-secret revision of inputs or the harness profile
-  --acknowledge-unconfirmed  resume despite an earlier unconfirmed stop`;
+const DEFAULT_JOURNAL = '.dw/runs';
+const commonFlags = ['help', 'format', 'json', 'no-color'];
+const executionFlags = ['args', 'executor', 'model', 'permissions', 'events', 'budget', 'concurrency',
+  'cwd', 'timeout-ms', 'fail-on-agent-error', 'journal-dir', 'resume-context', 'acknowledge-unconfirmed'];
+const commandFlags: Record<Command, readonly string[]> = {
+  run: [...executionFlags, 'resume', 'no-journal'],
+  resume: executionFlags,
+  demo: ['events'],
+  inspect: ['journal-dir', 'results'],
+  runs: ['journal-dir', 'limit'],
+  check: [],
+  init: [],
+};
 
 const BUILTIN_EXECUTORS: Record<string, () => Executor> = {
   fake: () => new FakeExecutor(),
@@ -53,89 +59,133 @@ const BUILTIN_EXECUTORS: Record<string, () => Executor> = {
 
 /** Entry point of the `dw` command. Returns the process exit code. */
 export async function main(argv: string[], io: CliIo = defaultIo(), signal?: AbortSignal): Promise<number> {
+  if (argv.length === 0 && io.terminal?.choose) {
+    const chosen = await io.terminal.choose(signal);
+    if (!chosen) return 0;
+    argv = chosen;
+  }
+
   let parsed: ReturnType<typeof parse>;
+  let format: OutputFormat;
+  let command: Command | undefined;
   try {
     parsed = parse(argv);
+    const first = parsed.positionals[0];
+    if (isCommand(first)) command = first;
+    format = outputFormat(parsed.values, io.terminal !== undefined);
   } catch (error) {
-    io.stderr(`${errorInfo(error).message}\n\n${USAGE}\n`);
-    return 2;
+    return commandError(io, errorInfo(error).message, command);
   }
+  const paint = palette(format === 'human' && (io.terminal?.color ?? false) && !parsed.values['no-color']);
   if (parsed.values.help) {
-    await io.stdout(`${USAGE}\n`);
+    await io.stdout(commandHelp(paint, command));
     return 0;
   }
-  const [command, scriptPath, ...rest] = parsed.positionals;
-  if (scriptPath === undefined || rest.length > 0) {
-    io.stderr(`${USAGE}\n`);
+  const [given, first, second, ...rest] = parsed.positionals;
+  if (!command) {
+    if (given) return commandError(io, `Commande inconnue « ${given} ».`);
+    io.stderr(commandHelp(paint));
     return 2;
   }
-  if (command === 'inspect') {
-    const journalDir = parsed.values['journal-dir'];
-    if (journalDir === undefined) {
-      io.stderr(`dw inspect requires --journal-dir\n\n${USAGE}\n`);
-      return 2;
-    }
-    let snapshot: object;
-    try {
-      snapshot = await inspectWorkflowRun({ runId: scriptPath, journalDir, includeResults: parsed.values.results === true });
-    } catch (error) {
-      await io.stdout(`${JSON.stringify(describeFailure(error), null, 2)}\n`);
-      return 1;
-    }
-    await io.stdout(`${JSON.stringify(snapshot, null, 2)}\n`);
-    return 0;
+  const allowed = commandFlags[command];
+  const unused = Object.keys(parsed.values).find((flag) => !commonFlags.includes(flag) && !allowed.includes(flag));
+  if (unused) return commandError(io, `L’option --${unused} ne s’applique pas à cette commande.`, command);
+
+  const length = parsed.positionals.length - 1;
+  const expected = command === 'init' ? [0, 1] : command === 'resume' ? [2]
+    : command === 'runs' || command === 'demo' ? [0] : [1];
+  if (!expected.includes(length) || rest.length > 0) {
+    return commandError(io, 'Vérifie les arguments de la commande.', command);
   }
-  if (command !== 'run' || parsed.values.results === true) {
-    io.stderr(`${USAGE}\n`);
-    return 2;
+  if (command !== 'run' && command !== 'resume' && command !== 'demo') {
+    if (format === 'ndjson') return commandError(io, 'Cette commande accepte human ou json.', command);
+    return auxiliary(command, first, parsed.values, { io, paint, format });
   }
 
-  const executorIds = parsed.values.executor ?? [];
+  const args = command === 'resume' ? { ...parsed.values, resume: first! } : parsed.values;
+  const journalDir = args['journal-dir'];
+  if (args['no-journal'] && (journalDir !== undefined || args.resume !== undefined)) {
+    return commandError(io, '--no-journal est incompatible avec un journal ou une reprise.', command);
+  }
+  if (journalDir === '') return commandError(io, '--journal-dir doit désigner un dossier.', command);
+  if (command === 'run' && args.resume !== undefined && journalDir === undefined && format !== 'human') {
+    return commandError(io, '--resume needs --journal-dir', command);
+  }
+  const persisted = args['no-journal'] ? undefined : journalDir
+    ?? (command === 'resume' || (command === 'run' && format === 'human') ? DEFAULT_JOURNAL : undefined);
+
+  if (command === 'demo') {
+    const cwd = await mkdtemp(join(tmpdir(), 'dw-demo-'));
+    try {
+      return await execute({ script: demoSource, fixedCwd: cwd }, args, persisted, format, io, signal);
+    } finally {
+      await rm(cwd, { recursive: true, force: true });
+    }
+  }
+  return execute({ scriptPath: (command === 'resume' ? second : first)! }, args, persisted, format, io, signal);
+}
+
+type OutputFormat = 'human' | 'json' | 'ndjson';
+type Values = ReturnType<typeof parse>['values'];
+type ScriptInput = { script: string; fixedCwd: string } | { scriptPath: string };
+
+async function execute(
+  source: ScriptInput,
+  values: Values,
+  journalDir: string | undefined,
+  format: OutputFormat,
+  io: CliIo,
+  signal?: AbortSignal,
+): Promise<number> {
+  const executorIds = values.executor ?? [];
   const unknown = executorIds.filter((id) => !Object.hasOwn(BUILTIN_EXECUTORS, id));
   if (unknown.length > 0) {
-    io.stderr(`unknown executor ${unknown.join(', ')} (known: ${Object.keys(BUILTIN_EXECUTORS).join(', ')})\n\n${USAGE}\n`);
-    return 2;
+    return commandError(io, `unknown executor ${unknown.join(', ')} (known: ${Object.keys(BUILTIN_EXECUTORS).join(', ')})`, 'run');
   }
 
-  const journalDir = parsed.values['journal-dir'];
-  const resumeFrom = parsed.values.resume;
-  if (resumeFrom !== undefined && journalDir === undefined) {
-    io.stderr(`--resume needs --journal-dir\n\n${USAGE}\n`);
-    return 2;
-  }
-
-  const events = parsed.values.events === true;
-  const output = new CliOutput((text) => io.stdout(text), events, (message) => io.stderr(message));
+  const machine = format === 'human' ? undefined : new CliOutput((text) => io.stdout(text), format === 'ndjson', (message) => io.stderr(message));
+  const output = machine ?? new RunView({
+    color: (io.terminal?.color ?? false) && !values['no-color'],
+    stderrColor: (io.terminal?.stderrColor ?? io.terminal?.color ?? false) && !values['no-color'],
+    stdout: (text) => io.stdout(text),
+    stderr: (text) => io.stderr(text),
+    ...(io.terminal?.columns && !values['no-color'] ? { columns: io.terminal.columns } : {}),
+    ...(values.model !== undefined ? { model: values.model } : {}),
+    ...(journalDir === undefined ? {} : { journalDir }),
+  });
   let options: Awaited<ReturnType<typeof readOptions>>;
   try {
-    options = await readOptions(parsed.values);
+    options = await readOptions(values);
   } catch (error) {
     return output.finish({ error: { code: 'INVALID_ARGS', message: errorInfo(error).message } }, 'failed', 1);
   }
 
-  if (executorIds.length === 0) io.stderr('dw: no --executor given, agents run on the fake executor\n');
+  if (machine && executorIds.length === 0 && 'scriptPath' in source) {
+    io.stderr('dw: no --executor given, agents run on the fake executor\n');
+  }
   const ids = executorIds.length === 0 ? ['fake'] : [...new Set(executorIds)];
   const executors = ids.map((id) => (BUILTIN_EXECUTORS[id] as () => Executor)());
-  const runSignal = events
-    ? AbortSignal.any(signal === undefined ? [output.controller.signal] : [signal, output.controller.signal])
+  const runSignal = machine && format === 'ndjson'
+    ? AbortSignal.any(signal === undefined ? [machine.controller.signal] : [signal, machine.controller.signal])
     : signal;
-  let payload: object;
+  let payload: RunPayload;
   let status: RunStatus;
   let exitCode: number;
   try {
     let result: ReturnType<typeof prepareWorkflowResult>;
     const run = await runWorkflow({
-      scriptPath,
+      ...('scriptPath' in source ? source : { script: source.script }),
       ...options,
+      ...('fixedCwd' in source ? { cwd: source.fixedCwd } : {}),
       executors,
       defaultExecutor: ids[0] as string,
       ...(journalDir === undefined ? {} : { journalDir }),
-      ...(resumeFrom === undefined ? {} : { resumeFrom }),
+      ...(values.resume === undefined ? {} : { resumeFrom: values.resume }),
       onEvent: output.onEvent,
       ...(runSignal === undefined ? {} : { signal: runSignal }),
       validateResult(value) { result = prepareWorkflowResult(value); },
     });
-    const partialFailure = parsed.values['fail-on-agent-error'] === true
+    const partialFailure = values['fail-on-agent-error'] === true
       && (run.issues.length > 0 || run.agents.some((agent) => agent.status === 'error'));
     status = 'completed';
     exitCode = partialFailure ? 1 : 0;
@@ -155,6 +205,88 @@ export async function main(argv: string[], io: CliIo = defaultIo(), signal?: Abo
   return output.finish(payload, status, exitCode);
 }
 
+function commandError(io: CliIo, message: string, command?: Command): number {
+  const usage = command ? `dw ${command} --help` : 'dw --help';
+  io.stderr(`dw  ${oneLine(message)}\n    Aide  ${usage}\n`);
+  return 2;
+}
+
+function outputFormat(values: Values, interactive: boolean): OutputFormat {
+  const requested = values.format;
+  if (requested !== undefined && requested !== 'human' && requested !== 'json' && requested !== 'ndjson') {
+    throw new Error('--format accepte human, json ou ndjson.');
+  }
+  if ((values.events && (values.json || (requested !== undefined && requested !== 'ndjson')))
+    || (values.json && requested !== undefined && requested !== 'json')) {
+    throw new Error('Choisis un seul mode de sortie avec --format, --json ou --events.');
+  }
+  return requested ?? (values.events ? 'ndjson' : values.json || !interactive ? 'json' : 'human');
+}
+
+async function auxiliary(
+  command: 'init' | 'check' | 'runs' | 'inspect',
+  argument: string | undefined,
+  values: Values,
+  { io, paint, format }: { io: CliIo; paint: Paint; format: 'human' | 'json' },
+): Promise<number> {
+  const send = (value: object, rendered: () => string) => io.stdout(format === 'human'
+    ? rendered()
+    : `${JSON.stringify(value, null, 2)}\n`);
+  const journalDir = values['journal-dir'] ?? DEFAULT_JOURNAL;
+  try {
+    if (journalDir === '') throw new Error('--journal-dir doit désigner un dossier.');
+    switch (command) {
+      case 'init': {
+        const path = argument ?? 'workflow.js';
+        await writeStarter(path);
+        const commandPath = terminalText(shellArg(path.startsWith('-') ? `./${path}` : path));
+        await send({ path }, () => [
+          '',
+          heading(paint, 'Workflow créé'),
+          `  ${oneLine(path)}`,
+          '',
+          `  Vérifier  ${paint(`dw check ${commandPath}`, 'accent')}`,
+          `  Simuler   ${paint(`dw run ${commandPath} --executor fake`, 'accent')}`,
+          '',
+        ].join('\n'));
+        break;
+      }
+      case 'check': {
+        const path = argument!;
+        const meta = await checkScript(path);
+        await send({ path, meta }, () => [
+          '',
+          `${paint('✓', 'success')}  ${heading(paint, 'Script valide')}`,
+          `   ${oneLine(meta.name)}  ·  ${oneLine(path)}`,
+          `   ${oneLine(meta.description)}`,
+          ...(meta.phases ?? []).map((phase) => `   · ${oneLine(phase.title)}`),
+          '',
+        ].join('\n'));
+        break;
+      }
+      case 'runs': {
+        const limit = positiveInteger(values.limit, '--limit') ?? 15;
+        const entries = await listWorkflowRuns(journalDir, limit);
+        await send({ version: 1, runs: entries }, () => renderHistory(entries, journalDir, paint));
+        break;
+      }
+      case 'inspect': {
+        const snapshot = await inspectWorkflowRun({ runId: argument!, journalDir, includeResults: values.results === true });
+        await send(snapshot, () => renderInspection(snapshot, paint));
+        break;
+      }
+    }
+    return 0;
+  } catch (error) {
+    const payload = describeFailure(error);
+    if (command === 'init' && errorInfo(error).code === 'EEXIST') {
+      payload.error = { code: 'EEXIST', message: `Le fichier ${argument ?? 'workflow.js'} existe déjà. Choisis un autre nom.` };
+    }
+    await send(payload, () => `\n${errorBlock(payload.error ?? { message: errorInfo(error).message }, paint)}\n`);
+    return 1;
+  }
+}
+
 function parse(argv: string[]) {
   return parseArgs({
     args: argv,
@@ -162,15 +294,21 @@ function parse(argv: string[]) {
     options: {
       args: { type: 'string' },
       executor: { type: 'string', multiple: true },
+      model: { type: 'string' },
       permissions: { type: 'string' },
       events: { type: 'boolean' },
+      format: { type: 'string' },
+      json: { type: 'boolean' },
+      'no-color': { type: 'boolean' },
       results: { type: 'boolean' },
+      limit: { type: 'string' },
       budget: { type: 'string' },
       concurrency: { type: 'string' },
       cwd: { type: 'string' },
       'timeout-ms': { type: 'string' },
       'fail-on-agent-error': { type: 'boolean' },
       'journal-dir': { type: 'string' },
+      'no-journal': { type: 'boolean' },
       resume: { type: 'string' },
       'resume-context': { type: 'string' },
       'acknowledge-unconfirmed': { type: 'boolean' },
@@ -196,6 +334,16 @@ async function readOptions(values: ReturnType<typeof parse>['values']) {
   let permissionsConfig: PermissionsConfig | undefined;
   if (values.permissions !== undefined) {
     permissionsConfig = validatePermissionsConfig(await readJson(values.permissions, '--permissions'));
+  }
+  if (values.model !== undefined) {
+    if (values.permissions !== undefined) throw new Error('--model et --permissions sont incompatibles.');
+    const executor = values.executor?.[0];
+    if (!executor || executor === 'fake' || values.executor?.length !== 1) {
+      throw new Error('--model nécessite un seul harnais réel choisi avec --executor.');
+    }
+    const model = values.model.trim();
+    if (!model) throw new Error('--model doit contenir un identifiant de modèle.');
+    permissionsConfig = validatePermissionsConfig({ executors: { [executor]: { enabled: true, models: [model], defaultModel: model } } });
   }
   return {
     args,
@@ -228,7 +376,7 @@ async function readJson(value: string, flag: string): Promise<unknown> {
   }
 }
 
-function describeFailure(error: unknown): object {
+function describeFailure(error: unknown): RunPayload {
   if (error instanceof ScriptLoadError) {
     return { error: { code: error.code, message: error.message, issues: error.issues } };
   }
@@ -250,11 +398,24 @@ function describeFailure(error: unknown): object {
 }
 
 function defaultIo(): CliIo {
+  const isTty = process.stdout.isTTY === true;
+  const smartTerminal = process.env['TERM'] !== 'dumb';
+  const color = smartTerminal && process.env['NO_COLOR'] === undefined;
+  const columns = isTty && process.stderr.isTTY && smartTerminal && !process.env['CI']
+    ? () => process.stderr.columns || 80 : undefined;
+  const choose = isTty && process.stdin.isTTY
+    ? (signal?: AbortSignal) => chooseCommand(process.stdin, process.stdout, signal, color) : undefined;
   return {
     stdout: (text) => new Promise<void>((resolve, reject) => {
       process.stdout.write(text, (error) => { if (error) reject(error); else resolve(); });
     }),
     stderr: (text) => process.stderr.write(text),
+    ...(isTty ? { terminal: {
+      color,
+      stderrColor: color && process.stderr.isTTY === true,
+      ...(columns === undefined ? {} : { columns }),
+      ...(choose === undefined ? {} : { choose }),
+    } } : {}),
   };
 }
 
@@ -273,7 +434,7 @@ if (isEntryPoint()) {
   process.stdout.on('error', () => {});
   // A script promise nobody handles must not crash the CLI.
   process.on('unhandledRejection', (reason) => {
-    process.stderr.write(`dw: unhandled rejection in the workflow: ${errorInfo(reason).message}\n`);
+    process.stderr.write(`dw: unhandled rejection in the workflow: ${oneLine(errorInfo(reason).message)}\n`);
   });
   const controller = new AbortController();
   let signalExitCode: number | undefined;
@@ -292,7 +453,7 @@ if (isEntryPoint()) {
       process.exitCode = signalExitCode ?? code;
     },
     (error: unknown) => {
-      process.stderr.write(`dw: ${errorInfo(error).message}\n`);
+      process.stderr.write(`dw: ${oneLine(errorInfo(error).message)}\n`);
       process.exitCode = signalExitCode ?? 1;
     },
   ).finally(() => {

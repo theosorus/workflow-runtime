@@ -1,5 +1,6 @@
 import { errorInfo } from '../errors.js';
 import type { RunEvent, RunStatus } from '../events/types.js';
+import { oneLine } from './terminal.js';
 
 const VERSION = 1;
 const MAX_PENDING_EVENT_BYTES = 1024 * 1024;
@@ -20,9 +21,9 @@ export class CliOutput {
 
   readonly onEvent = (event: RunEvent): void => {
     if (!this.events) {
-      if (event.type === 'permission.gap') this.stderr?.(`dw: ${event.call.label}: ${event.message}\n`);
+      if (event.type === 'permission.gap') this.stderr?.(`dw: ${oneLine(event.call.label)}: ${oneLine(event.message)}\n`);
       if (event.type === 'agent.activity' && event.activity.kind === 'notice' && event.activity.level === 'warning') {
-        this.stderr?.(`dw: ${event.call.label}: ${event.activity.message}\n`);
+        this.stderr?.(`dw: ${oneLine(event.call.label)}: ${oneLine(event.activity.message)}\n`);
       }
       return;
     }
