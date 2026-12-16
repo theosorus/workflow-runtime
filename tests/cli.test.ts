@@ -36,6 +36,9 @@ describe('dw graph', () => {
       expect(graph.nodes.map((node: { kind: string }) => node.kind)).toEqual(['phase', 'parallel', 'loop']);
       const [read, tests] = graph.nodes[1].children.map((lane: { children: unknown[] }) => lane.children[0]);
       expect(tests.agent).toMatchObject({ label: 'Tests', model: 'm', executor: 'codex', prompt: { text: 'tester' } });
+      const { fields, appendAt } = tests.agent.objects.dw;
+      expect(source.slice(fields.executor.start, fields.executor.end)).toBe("'codex'");
+      expect(source.slice(appendAt, appendAt + 2)).toBe(' }');
       const { prompt, options } = read.agent;
       expect(source.slice(prompt.start, prompt.end)).toBe("'relire'");
       expect(options).toMatchObject({ insert: true, end: options.start });

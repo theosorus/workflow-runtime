@@ -10,6 +10,12 @@ interface SourceRange {
   end: number;
 }
 
+interface EditableObject {
+  fields: Record<string, SourceRange & { text?: string; list?: string[] }>;
+  appendAt: number;
+  hasFields: boolean;
+}
+
 interface GraphNode {
   id: string;
   kind: Kind;
@@ -23,6 +29,7 @@ interface GraphNode {
     executor?: string;
     prompt?: SourceRange & { text?: string };
     options?: SourceRange & { insert?: true };
+    objects?: Record<string, EditableObject>;
   };
 }
 
@@ -108,10 +115,12 @@ function agent(node: AnyNode, prompt: AnyNode | undefined, options: AnyNode | un
   const model = literalText(property(options, 'model'));
   const executor = literalText(property(property(options, 'dw'), 'executor'));
   const spread = prompt?.type === 'SpreadElement' || options?.type === 'SpreadElement';
+  const objects = options === undefined || spread ? undefined : agentObjects(options);
   const settings = {
     ...(label === undefined ? {} : { label }),
     ...(model === undefined ? {} : { model }),
     ...(executor === undefined ? {} : { executor }),
+    ...(objects === undefined ? {} : { objects }),
     ...(prompt === undefined || spread ? {} : { prompt: { ...range(prompt), ...literalPrompt(prompt) } }),
     ...(options === undefined
       ? prompt === undefined || spread ? {} : { options: optionsInsertion(node, prompt, source) }
@@ -119,6 +128,40 @@ function agent(node: AnyNode, prompt: AnyNode | undefined, options: AnyNode | un
   };
   const title = label || literalText(prompt)?.trim().split(/\s+/).slice(0, 6).join(' ') || 'Agent';
   return { ...item(node, 'agent', title), agent: settings };
+}
+
+function agentObjects(options: AnyNode): Record<string, EditableObject> | undefined {
+  const root = editableObject(options);
+  if (!root) return undefined;
+  const result: Record<string, EditableObject> = { '': root };
+  const dw = property(options, 'dw');
+  const permissions = property(dw, 'permissions');
+  for (const [path, node] of [
+    ['dw', dw], ['dw.permissions', permissions], ['dw.permissions.tools', property(permissions, 'tools')],
+  ] as const) {
+    const editable = editableObject(node);
+    if (editable) result[path] = editable;
+  }
+  return result;
+}
+
+function editableObject(node: AnyNode | undefined): EditableObject | undefined {
+  if (node?.type !== 'ObjectExpression') return undefined;
+  const fields: EditableObject['fields'] = Object.create(null);
+  const entries = node['properties'] as AnyNode[];
+  for (const entry of entries) {
+    if (entry.type !== 'Property' || entry['method'] || entry['shorthand'] || entry['kind'] !== 'init') return undefined;
+    const key = entry['key'] as AnyNode;
+    const name = !entry['computed'] && key.type === 'Identifier' ? key['name'] : literalText(key);
+    if (typeof name !== 'string' || Object.hasOwn(fields, name)) return undefined;
+    const value = entry['value'] as AnyNode;
+    const list = value.type === 'ArrayExpression' ? (value['elements'] as (AnyNode | null)[]).map((element) => literalText(element ?? undefined)) : undefined;
+    fields[name] = {
+      ...range(value), ...literalPrompt(value),
+      ...(list !== undefined && list.every((item): item is string => item !== undefined) ? { list } : {}),
+    };
+  }
+  return { fields, appendAt: entries.at(-1)?.end ?? node.end - 1, hasFields: entries.length > 0 };
 }
 
 function optionsInsertion(call: AnyNode, prompt: AnyNode, source: string): SourceRange & { insert: true } {
