@@ -33,6 +33,7 @@ export interface CliIo {
     stderrColor?: boolean;
     columns?: () => number;
     choose?: (signal?: AbortSignal) => Promise<string[] | undefined>;
+    studio?: (options: { cwd: string; color: boolean; mouse: boolean }, signal?: AbortSignal) => Promise<number>;
   };
 }
 
@@ -43,6 +44,7 @@ const executionFlags = ['args', 'executor', 'model', 'permissions', 'events', 'b
 const commandFlags: Record<Command, readonly string[]> = {
   run: [...executionFlags, 'resume', 'no-journal'],
   resume: executionFlags,
+  studio: ['no-mouse'],
   demo: ['events'],
   inspect: ['journal-dir', 'results'],
   runs: ['journal-dir', 'limit'],
@@ -59,6 +61,7 @@ const BUILTIN_EXECUTORS: Record<string, () => Executor> = {
 
 /** Entry point of the `dw` command. Returns the process exit code. */
 export async function main(argv: string[], io: CliIo = defaultIo(), signal?: AbortSignal): Promise<number> {
+  if (argv.length === 0 && io.terminal?.studio) return openStudio(io, process.cwd(), true, true, signal);
   if (argv.length === 0 && io.terminal?.choose) {
     const chosen = await io.terminal.choose(signal);
     if (!chosen) return 0;
@@ -92,10 +95,16 @@ export async function main(argv: string[], io: CliIo = defaultIo(), signal?: Abo
   if (unused) return commandError(io, `L’option --${unused} ne s’applique pas à cette commande.`, command);
 
   const length = parsed.positionals.length - 1;
-  const expected = command === 'init' ? [0, 1] : command === 'resume' ? [2]
+  const expected = command === 'init' || command === 'studio' ? [0, 1] : command === 'resume' ? [2]
     : command === 'runs' || command === 'demo' ? [0] : [1];
   if (!expected.includes(length) || rest.length > 0) {
     return commandError(io, 'Vérifie les arguments de la commande.', command);
+  }
+  if (command === 'studio') {
+    if (parsed.values.json || (parsed.values.format !== undefined && parsed.values.format !== 'human')) {
+      return commandError(io, 'Le Studio utilise un écran de terminal interactif.', command);
+    }
+    return openStudio(io, first ?? process.cwd(), !parsed.values['no-color'], !parsed.values['no-mouse'], signal);
   }
   if (command !== 'run' && command !== 'resume' && command !== 'demo') {
     if (format === 'ndjson') return commandError(io, 'Cette commande accepte human ou json.', command);
@@ -211,6 +220,17 @@ function commandError(io: CliIo, message: string, command?: Command): number {
   return 2;
 }
 
+async function openStudio(io: CliIo, cwd: string, color: boolean, mouse: boolean, signal?: AbortSignal): Promise<number> {
+  const terminal = io.terminal;
+  if (!terminal?.studio) return commandError(io, 'Ouvre le Studio dans un terminal interactif.', 'studio');
+  try {
+    return await terminal.studio({ cwd, color: terminal.color && color, mouse }, signal);
+  } catch (error) {
+    io.stderr(`dw  ${oneLine(errorInfo(error).message)}\n`);
+    return 1;
+  }
+}
+
 function outputFormat(values: Values, interactive: boolean): OutputFormat {
   const requested = values.format;
   if (requested !== undefined && requested !== 'human' && requested !== 'json' && requested !== 'ndjson') {
@@ -300,6 +320,7 @@ function parse(argv: string[]) {
       format: { type: 'string' },
       json: { type: 'boolean' },
       'no-color': { type: 'boolean' },
+      'no-mouse': { type: 'boolean' },
       results: { type: 'boolean' },
       limit: { type: 'string' },
       budget: { type: 'string' },
@@ -405,6 +426,12 @@ function defaultIo(): CliIo {
     ? () => process.stderr.columns || 80 : undefined;
   const choose = isTty && process.stdin.isTTY
     ? (signal?: AbortSignal) => chooseCommand(process.stdin, process.stdout, signal, color) : undefined;
+  const studio = choose && smartTerminal
+    ? async (settings: { cwd: string; color: boolean; mouse: boolean }, signal?: AbortSignal) => (await import('./cli/studio/index.js')).startStudio({
+      ...settings, input: process.stdin, output: process.stdout,
+      execute: (argv, io, runSignal) => main(argv, io, runSignal),
+      ...(signal === undefined ? {} : { signal }),
+    }) : undefined;
   return {
     stdout: (text) => new Promise<void>((resolve, reject) => {
       process.stdout.write(text, (error) => { if (error) reject(error); else resolve(); });
@@ -415,6 +442,7 @@ function defaultIo(): CliIo {
       stderrColor: color && process.stderr.isTTY === true,
       ...(columns === undefined ? {} : { columns }),
       ...(choose === undefined ? {} : { choose }),
+      ...(studio === undefined ? {} : { studio }),
     } } : {}),
   };
 }

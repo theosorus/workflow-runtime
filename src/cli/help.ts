@@ -1,6 +1,7 @@
 import { heading, type Paint } from './terminal.js';
 
 const commands = {
+  studio: ['dw studio [dossier]', 'Ouvrir l’application plein écran à la souris et au clavier'],
   demo: ['dw demo', 'Explorer un workflow simulé de bout en bout'],
   init: ['dw init [script]', 'Créer un premier script, par défaut workflow.js'],
   check: ['dw check <script>', 'Vérifier le script et lire ses métadonnées'],
@@ -52,13 +53,22 @@ export function commandHelp(paint: Paint, command?: Command): string {
       '',
       heading(paint, 'Premier lancement'),
       `  ${paint('dw demo', 'accent')}   Essaie le parcours sans fournisseur de modèle.`,
-      `  ${paint('dw', 'accent')}        Ouvre le menu interactif dans un terminal.`,
+      `  ${paint('dw', 'accent')}        Ouvre le Studio dans un terminal interactif.`,
       '',
       'Utilise dw <commande> --help pour les options.',
     ].join('\n') + '\n';
   }
   const [usage, description] = commands[command];
   const lines = ['', heading(paint, usage), description, ''];
+  if (command === 'studio') {
+    lines.push('Clique sur les onglets et les actions. Utilise Tab et Entrée au clavier.', '',
+      optionRows(paint, [
+        ['--no-mouse', 'Utiliser uniquement le clavier.'],
+        ['--no-color', 'Retirer les couleurs.'],
+        ['-h, --help', 'Afficher cette aide.'],
+      ]));
+    return lines.join('\n') + '\n';
+  }
   let options: readonly (readonly string[])[] = [];
   const run = command === 'run' || command === 'resume';
   if (run) {
