@@ -155,6 +155,7 @@ export class FileJournal implements Journal {
       value: outcome.value ?? null,
       usage: outcome.usage,
       attempts: outcome.attempts,
+      ...(outcome.permissionGaps === undefined ? {} : { permissionGaps: outcome.permissionGaps }),
       ...(outcome.error === undefined ? {} : { error: outcome.error }),
       ...(outcome.harnessSession === undefined ? {} : { harnessSession: outcome.harnessSession }),
     } satisfies JournalLine);

@@ -1,6 +1,7 @@
 import { readFile } from 'node:fs/promises';
 import { WorkflowError } from '../errors.js';
 import type { RunStatus } from '../events/types.js';
+import { isGap, type PermissionGap } from '../executor/permissions.js';
 import type { Usage } from '../executor/types.js';
 import { RERUN_REASONS, type JournalCallContent, type JournalDiscard, type JournalScriptDependency, type RerunReason } from './types.js';
 
@@ -60,17 +61,11 @@ export interface StartedLine {
   content: JournalCallContent;
 }
 
-export interface ResultLine {
+export interface ResultLine extends StoredOutcome {
   type: 'result';
   /** seq of the started line, in the same generation. */
   seq: number;
   key: string;
-  status: 'ok' | 'skipped' | 'error';
-  value: unknown;
-  usage: Usage;
-  attempts: number;
-  error?: { code?: string; message: string };
-  harnessSession?: string;
 }
 
 /** A saved call was served from the journal. */
@@ -111,6 +106,7 @@ export interface EndLine {
 export type JournalLine = GenerationLine | RacyLine | StartedLine | ResultLine | HitLine | BarrierLine | RemovedLine | EndLine;
 
 export interface StoredOutcome {
+  permissionGaps?: PermissionGap[];
   status: 'ok' | 'skipped' | 'error';
   value: unknown;
   usage: Usage;
@@ -342,6 +338,7 @@ function fold(lines: { line: JournalLine; number: number }[], expectedRunId: str
           value: line.value,
           usage: line.usage,
           attempts: line.attempts,
+          ...(line.permissionGaps === undefined ? {} : { permissionGaps: line.permissionGaps }),
           ...(line.error === undefined ? {} : { error: line.error }),
           ...(line.harnessSession === undefined ? {} : { harnessSession: line.harnessSession }),
         };
@@ -484,6 +481,11 @@ function validateLine(value: unknown): JournalLine {
         usage: usage as unknown as Usage,
         attempts: count(o, 'attempts'),
       };
+      if (o['permissionGaps'] !== undefined) {
+        const gaps = o['permissionGaps'];
+        if (!Array.isArray(gaps) || !gaps.every(isGap)) throw new Error('result.permissionGaps is invalid');
+        line.permissionGaps = gaps;
+      }
       if (o['error'] !== undefined) {
         const e = object(o['error'], 'error');
         line.error = { message: string(e, 'message'), ...(e['code'] === undefined ? {} : { code: string(e, 'code') }) };

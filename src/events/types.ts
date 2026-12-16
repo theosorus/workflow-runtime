@@ -1,5 +1,5 @@
 import type { ErrorInfo } from '../errors.js';
-import type { PermissionGapKind } from '../executor/permissions.js';
+import type { PermissionGap, PermissionGapKind } from '../executor/permissions.js';
 import type { AgentActivity, AgentPermissions, Effort, Usage } from '../executor/types.js';
 import type { JournalEntryRef, JournalOpenInfo, RerunInfo } from '../journal/types.js';
 import type { WorkflowMeta } from '../script/meta.js';
@@ -76,6 +76,8 @@ export interface AgentCachedEvent {
   source?: JournalEntryRef;
   /** What the saved call cost when it ran. Not spent again: do not add it to the run usage. */
   originalUsage?: Usage;
+  /** Warnings emitted when the saved call ran. No permissions were exercised on this hit. */
+  originalPermissionGaps?: PermissionGap[];
 }
 
 /**

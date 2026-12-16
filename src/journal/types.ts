@@ -1,3 +1,4 @@
+import type { PermissionGap } from '../executor/permissions.js';
 import type { AgentPermissions, Effort, JsonSchema, Usage } from '../executor/types.js';
 
 /**
@@ -160,6 +161,7 @@ export interface JournalHit {
   value: unknown;
   /** Usage of the run that produced this result (not spent again). */
   usage?: Usage;
+  permissionGaps?: PermissionGap[];
   source?: JournalEntryRef;
 }
 
@@ -215,6 +217,8 @@ export interface JournalOutcome {
   value: unknown;
   usage: Usage;
   attempts: number;
+  /** Gaps actually reported for the live call, independent of a later executor's capabilities. */
+  permissionGaps?: PermissionGap[];
   error?: { code?: string; message: string };
   harnessSession?: string;
   /**

@@ -58,6 +58,7 @@ type LiveResult =
 
 interface Progress {
   attempts: number;
+  permissionGaps?: CallPlan['gaps'];
   worktree: WorktreeOutcome | undefined;
   harness: HarnessInfo | undefined;
 }
@@ -198,7 +199,7 @@ export async function runAgent(
     return null;
   }
   if (decision.kind === 'hit') {
-    const { value, source, usage } = decision.outcome;
+    const { value, source, usage, permissionGaps } = decision.outcome;
     run.replayUsage(usage);
     record.status = 'cached';
     if (source) record.source = source;
@@ -207,6 +208,7 @@ export async function runAgent(
       call: ref,
       ...(source === undefined ? {} : { source }),
       ...(usage === undefined ? {} : { originalUsage: usage }),
+      ...(permissionGaps === undefined ? {} : { originalPermissionGaps: permissionGaps }),
     });
     return value;
   }
@@ -315,6 +317,7 @@ async function executeLiveBusy(call: PreparedCall): Promise<unknown> {
   try {
     await run.journal.record(call.journalCall, {
       ...outcome,
+      ...(progress.permissionGaps === undefined ? {} : { permissionGaps: progress.permissionGaps }),
       ...(progress.harness?.session === undefined ? {} : { harnessSession: progress.harness.session }),
     });
   } catch (error) {
@@ -351,6 +354,11 @@ async function runInSlot(call: PreparedCall, usage: Usage, progress: Progress): 
     const cwd = worktree?.cwd ?? run.cwd;
     const permissions = call.profile.permissions;
     for (const gap of call.plan.gaps) {
+      (progress.permissionGaps ??= []).push({
+        kind: gap.kind,
+        message: gap.message,
+        ...(gap.tools === undefined ? {} : { tools: [...gap.tools] }),
+      });
       run.events.emit({
         type: 'permission.gap',
         call: call.ref,

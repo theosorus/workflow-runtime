@@ -106,6 +106,7 @@ export class RunView {
       }
       case 'agent.cached':
         this.line(`  ${this.paintLive('↺', 'accent')} ${clip(oneLine(event.call.label), 100)}  ${this.paintLive('repris du journal', 'subtle')}`);
+        for (const gap of event.originalPermissionGaps ?? []) this.warn('Lors de l’appel initial · ' + gap.message);
         break;
       case 'agent.end':
       case 'agent.error': {

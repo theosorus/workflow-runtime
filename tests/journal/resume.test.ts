@@ -5,6 +5,7 @@ import type { RunEvent } from '../../src/events/types.js';
 import { FakeExecutor, type FakeExecutorOptions } from '../../src/executor/fake.js';
 import { FileJournal } from '../../src/journal/file-journal.js';
 import { readJournal } from '../../src/journal/format.js';
+import { inspectWorkflowRun } from '../../src/journal/inspect.js';
 import type { JournalRunInfo, JournalRunSummary, RerunInfo } from '../../src/journal/types.js';
 import { RunFailedError, runWorkflow, type RunResult, type RunWorkflowOptions } from '../../src/run.js';
 import { eventsOf, script, withTempDir } from '../helpers.js';
@@ -316,6 +317,33 @@ describe('resume (D15)', () => {
       const replayed = await run('new', true);
       expect(replayed.result).toEqual(['new', 'new']);
       expect(replayed.executor.prompts).toEqual([]);
+    });
+  });
+
+  it('keeps permission gaps with their original saved outcome, including on a second resume', async () => {
+    await withTempDir(async (dir) => {
+      const body = "await agent('read', " + RO + "); return await agent('other')";
+      const runId = 'wf_limits';
+      const reported = [{ kind: 'tool-lists' as const, message: 'Limite initiale', tools: ['read'] }];
+      const first = await pass(dir, body, { runId, executor: echo({
+        plan: ({ permissions }) => ({ readOnly: true, gaps: permissions.mode === 'read-only' ? reported : [] }),
+      }) });
+      expect(eventsOf(first.events, 'permission.gap')).toHaveLength(1);
+      for (const generation of [1, 2]) {
+        const next = await pass(dir, body, { resumeFrom: runId });
+        expect(next.journal?.generation).toBe(generation);
+        expect(next.executor.calls).toHaveLength(0);
+        expect(eventsOf(next.events, 'permission.gap')).toHaveLength(0);
+        const cached = eventsOf(next.events, 'agent.cached');
+        expect(cached[0]).toMatchObject({ source: { generation: 0, callId: 'a0' }, originalPermissionGaps: reported });
+        expect(cached[1]).not.toHaveProperty('originalPermissionGaps');
+        const inspection = await inspectWorkflowRun({ runId, journalDir: dir });
+        expect(inspection.replayEntries.map(entry => entry.permissionGaps)).toEqual([reported, undefined]);
+      }
+      const changed = await pass(dir, body.replace('read\'', 'changed\''), { resumeFrom: runId });
+      expect(changed.executor.prompts).toEqual(['changed']);
+      const snapshot = await inspectWorkflowRun({ runId, journalDir: dir });
+      expect(snapshot.replayEntries.every(entry => entry.permissionGaps === undefined)).toBe(true);
     });
   });
 

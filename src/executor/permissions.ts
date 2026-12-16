@@ -67,7 +67,10 @@ export function planCall(executor: Executor, input: CallPlanInput): CallPlan {
   return { gaps, readOnly: input.permissions.mode === 'read-only' && plan?.readOnly === true };
 }
 
-function isGap(value: unknown): value is PermissionGap {
+export function isGap(value: unknown): value is PermissionGap {
   const gap = value as PermissionGap | null;
-  return gap !== null && typeof gap === 'object' && (gap.kind === 'read-only' || gap.kind === 'tool-lists' || gap.kind === 'mcp') && typeof gap.message === 'string';
+  return gap !== null && typeof gap === 'object' &&
+    (gap.kind === 'read-only' || gap.kind === 'tool-lists' || gap.kind === 'mcp') &&
+    typeof gap.message === 'string' &&
+    (gap.tools === undefined || (Array.isArray(gap.tools) && gap.tools.every((tool) => typeof tool === 'string')));
 }

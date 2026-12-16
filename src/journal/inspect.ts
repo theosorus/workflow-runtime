@@ -1,5 +1,6 @@
 import { WorkflowError } from '../errors.js';
 import type { Usage } from '../executor/types.js';
+import type { PermissionGap } from '../executor/permissions.js';
 import type { RunStatus } from '../events/types.js';
 import { FileJournal } from './file-journal.js';
 import { readJournal } from './format.js';
@@ -39,6 +40,7 @@ export interface RunInspection {
     harnessSession?: string;
     status: 'ok' | 'skipped' | 'error' | 'unfinished';
     usage?: Usage;
+    permissionGaps?: PermissionGap[];
     error?: { code?: string; message: string };
     value?: unknown;
   }>;
@@ -67,6 +69,7 @@ export async function inspectWorkflowRun({ journalDir, runId, includeResults = f
       generation, callId, slot, label, executor: content.executor, canWrite, status: outcome?.status ?? 'unfinished',
       ...(content.requestedExecutor === undefined ? {} : { requestedExecutor: content.requestedExecutor }),
       ...(outcome === undefined ? {} : { usage: outcome.usage }),
+      ...(outcome?.permissionGaps === undefined ? {} : { permissionGaps: outcome.permissionGaps }),
       ...(outcome?.error === undefined ? {} : { error: outcome.error }),
       ...(worktreePath === undefined ? {} : { worktreePath }),
       ...(outcome?.harnessSession === undefined ? {} : { harnessSession: outcome.harnessSession }),

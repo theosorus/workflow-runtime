@@ -235,7 +235,12 @@ export class ResumeScheduler {
         this.markDecided(rank);
         this.sink.hit(rank, saved, call);
         const outcome = saved.outcome as NonNullable<StoredCall['outcome']>;
-        return { kind: 'hit', outcome: { value: outcome.value, usage: outcome.usage, source: ref(saved) } };
+        return { kind: 'hit', outcome: {
+          value: outcome.value,
+          usage: outcome.usage,
+          source: ref(saved),
+          ...(outcome.permissionGaps === undefined ? {} : { permissionGaps: outcome.permissionGaps }),
+        } };
       }
       await new Promise<void>((resolve) => {
         this.waiters.push(resolve);
