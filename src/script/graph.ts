@@ -1,4 +1,5 @@
 import { tokenizer } from 'acorn';
+import { describeInputs, type WorkflowInput } from './inputs.js';
 import { analyzeScriptFile, scriptChildren, type AnyNode } from './load.js';
 import type { WorkflowMeta } from './meta.js';
 
@@ -36,13 +37,15 @@ interface GraphNode {
 interface WorkflowGraph {
   version: 1;
   meta: WorkflowMeta;
+  inputs?: WorkflowInput[];
   nodes: GraphNode[];
 }
 
 export async function describeWorkflowGraph(path: string): Promise<WorkflowGraph> {
   const { script, program } = await analyzeScriptFile(path);
   const nodes = program.body.flatMap((node) => collect(node as AnyNode, script.source));
-  return { version: 1, meta: script.meta, nodes };
+  const inputs = describeInputs(program);
+  return { version: 1, meta: script.meta, nodes, ...(inputs.length > 0 ? { inputs } : {}) };
 }
 
 function collect(node: AnyNode | undefined, source: string): GraphNode[] {

@@ -16,6 +16,39 @@ function records(stdout: string): Record<string, unknown>[] {
 }
 
 describe('dw graph', () => {
+  it('suggests optional scalar arguments in first-use order without running user code', async () => {
+    await withTempDir(async (dir) => {
+      const file = join(dir, 'params.js');
+      await writeFile(file, script(`
+        const sujet = args?.sujet ?? "Réunion 🪴";
+        const ratio = args["ratio"] ?? -1.25;
+        if (args?.détaillé ?? true) await agent(args?.sujet ?? "Réunion 🪴");
+        throw new Error("do not evaluate");
+      `));
+      const result = await cli(['graph', file, '--json']);
+      expect(result.code).toBe(0);
+      expect(JSON.parse(result.stdout).inputs).toEqual([
+        { name: 'sujet', defaultValue: 'Réunion 🪴' }, { name: 'ratio', defaultValue: -1.25 }, { name: 'détaillé', defaultValue: true },
+      ]);
+    });
+  });
+
+  it('leaves the JSON editor in charge for dynamic, conflicting or shadowed inputs', async () => {
+    await withTempDir(async (dir) => {
+      const file = join(dir, 'params.js');
+      for (const access of [
+        'args?.sujet ?? "Other"', 'args.data', 'args?.[key] ?? 1', 'args?.objet ?? {}',
+        'args?.liste ?? []', 'args?.nom ?? getName()', 'args?.prix ?? 1e400', 'args?.id ?? 9007199254740992',
+        'args?.nested?.item ?? "X"', '(args) => args?.local ?? false', 'const alias = args', 'const { input } = args',
+      ]) {
+        await writeFile(file, script('const sujet = args?.sujet ?? "Sujet";\n' + access + ';'));
+        const result = await cli(['graph', file, '--json']);
+        expect(result.code, access).toBe(0);
+        expect(JSON.parse(result.stdout), access).not.toHaveProperty('inputs');
+      }
+    });
+  });
+
   it('describes branches and UTF-16 edits without executing the script', async () => {
     await withTempDir(async (dir) => {
       const file = join(dir, 'wf.js');
