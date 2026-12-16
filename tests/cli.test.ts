@@ -55,6 +55,15 @@ describe('dw graph', () => {
         'await agent(fabrique("ne pas faire ressortir"));',
         'await agent(tag`ne pas décomposer ${nom}`);',
         'await agent("première partie " + "et suite");',
+        'await agent([contexte, "Équipe 🌱", "Constats : " + JSON.stringify(revues)].join("\\n"));',
+        'await agent(["Vérifie", sujet, ["puis", action].join(" ")].join(" "));',
+        'await agent(["a", "b"].join());',
+        'await agent(["a", ...autres].join("\\n"));',
+        'await agent(["a",, "b"].join(" "));',
+        'await agent(["a", "b"].join(séparateur));',
+        'await agent(lignes.join("\\n"));',
+        'await agent(["a", "b"].join(" ".repeat(10)));',
+        'await agent(["a", "b"].join("' + 'x'.repeat(65) + '"));',
         'throw new Error("not executed");',
       ].join('\n'));
       await writeFile(file, source);
@@ -74,6 +83,10 @@ describe('dw graph', () => {
       for (const i of [4, 5, 6, 7]) expect(nodes[i].agent).not.toHaveProperty('promptPreview');
       expect(nodes[5].agent.prompt.text).toBe('texte fixe');
       expect(preview(8)).toBe('première partie et suite');
+      expect(preview(9)).toBe('[contexte]\nÉquipe 🌱\nConstats : [JSON.stringify(revues)]');
+      expect(preview(10)).toBe('Vérifie [sujet] puis [action]');
+      expect(preview(11)).toBe('a,b');
+      for (const i of [12, 13, 14, 15, 16, 17]) expect(nodes[i].agent).not.toHaveProperty('promptPreview');
     });
   });
 

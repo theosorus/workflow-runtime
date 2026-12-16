@@ -219,6 +219,7 @@ function stringParts(node: AnyNode, depth = 0): PromptPart[] | undefined {
   if (depth >= 32) return undefined;
   const text = literalText(node);
   if (text !== undefined) return [{ text }];
+  if (node.type === 'CallExpression') return joinedParts(node, depth);
   if (node.type === 'TemplateLiteral') {
     const expressions = node['expressions'] as AnyNode[];
     if (expressions.length > 32) return undefined;
@@ -240,6 +241,27 @@ function stringParts(node: AnyNode, depth = 0): PromptPart[] | undefined {
   if (!before && !after) return undefined;
   const parts = [...(before ?? [range(left)]), ...(after ?? [range(right)])];
   return parts.length > 65 ? undefined : parts;
+}
+
+/** Preview a list of prompt lines such as [context, "Review " + file].join('\n').
+ * Only a literal array and a known separator give us stable boundaries. */
+function joinedParts(node: AnyNode, depth: number): PromptPart[] | undefined {
+  const member = node['callee'] as AnyNode;
+  if (member.type !== 'MemberExpression' || member['computed'] || (member['property'] as AnyNode)['name'] !== 'join') return undefined;
+  const array = member['object'] as AnyNode;
+  if (array.type !== 'ArrayExpression') return undefined;
+  const items = array['elements'] as (AnyNode | null)[];
+  const args = node['arguments'] as AnyNode[];
+  const separator = args.length === 0 ? ',' : literalText(args[0]);
+  if (items.length > 32 || args.length > 1 || separator === undefined || separator.length > 64) return undefined;
+  const parts: PromptPart[] = [];
+  for (const [index, item] of items.entries()) {
+    if (!item || item.type === 'SpreadElement') return undefined;
+    if (index > 0 && separator.length > 0) parts.push({ text: separator });
+    parts.push(...(stringParts(item, depth + 1) ?? [range(item)]));
+    if (parts.length > 65) return undefined;
+  }
+  return parts;
 }
 
 function agentObjects(options: AnyNode): Record<string, EditableObject> | undefined {
