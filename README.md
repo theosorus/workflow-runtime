@@ -2,48 +2,83 @@
 
 Runtime local pour exécuter des scripts de dynamic workflows sur Claude Code, Codex et OpenCode. Le noyau inclut le CLI `dw`, un journal persistant pour reprendre un run et un exécuteur factice pour tester un script.
 
-## Utilisation
+## Démarrer
 
 Le runtime requiert Node 22 ou plus. Pour les outils de développement et les tests, utilise Node 22 à partir de la version 22.12, Node 24 ou Node 26 et suivants.
 
 ```sh
-npm install
+npm ci
 npm run typecheck
 npm test
 npm run build
-node dist/cli.js run mon-workflow.js --args '{"files":["a.ts"]}'
-node dist/cli.js run mon-workflow.js --journal-dir .dw/runs
-node dist/cli.js run mon-workflow.js --journal-dir .dw/runs --resume wf_xxxxxxxxxxxx
+node dist/cli.js demo
 ```
 
-Par défaut, `dw run` utilise l’exécuteur factice et affiche le résultat en JSON. Pour lancer de vrais agents, choisis le harnais avec `--executor`. Le premier harnais de la liste sert de défaut. `--permissions` accepte un objet JSON ou `@fichier` avec les harnais et modèles autorisés.
+Lance `dw` sans argument pour ouvrir le menu dans un terminal interactif. `dw demo` exécute un workflow factice dans un dossier temporaire sans créer de journal. Pour utiliser la commande `dw` des exemples ci-dessous, exécute `npm link` depuis le dépôt après la compilation. Depuis le dépôt, `node dist/cli.js` est également disponible.
+
+### Créer et tester un workflow
 
 ```sh
-node dist/cli.js run mon-workflow.js --executor claude-code
-node dist/cli.js run mon-workflow.js --executor codex --events
-node dist/cli.js run mon-workflow.js --executor opencode \
+dw init
+dw check workflow.js
+dw run workflow.js --args '{"focus":"Préparer l’arrivée d’un contributeur"}'
+```
+
+`dw init [script]` crée un fichier de départ, `workflow.js` par défaut. Si le fichier existe, la commande le laisse intact. `dw check` vérifie le script sans l’exécuter. Tant que tu ne choisis pas de harnais, `dw run` utilise l’exécuteur factice.
+
+### Exécuter avec un harnais
+
+Sélectionne un harnais avec `--executor`. Si tu en passes plusieurs, le premier est le harnais par défaut. Le raccourci `--model` fonctionne avec un seul `--executor` explicite, parmi `claude-code`, `codex` et `opencode`. Utilise `--permissions` à la place de `--model` pour configurer plusieurs harnais ou plusieurs modèles autorisés. Cette option accepte du JSON ou `@fichier`.
+
+```sh
+dw run workflow.js --executor claude-code
+dw run workflow.js --executor codex
+dw run workflow.js --executor opencode --model opencode/big-pickle
+dw run workflow.js --executor opencode \
   --permissions '{"executors":{"opencode":{"enabled":true,"models":["opencode/big-pickle"],"defaultModel":"opencode/big-pickle"}}}'
 ```
 
 Pour Codex, installe `codex` sur le `PATH` et configure ton compte ou ton fournisseur dans Codex. L’API TypeScript expose `CodexExecutor` avec les options `executable` et `env`. [Fonctionnement de l’adaptateur Codex](docs/harnesses.md#codex)
 
-Avec `--journal-dir`, le run est enregistré dans `<dossier>/<runId>/journal.jsonl`. `--resume <runId>` relance le script sous le même identifiant et applique les règles d’invalidation D15. Pour une reprise à l’identique, réutilise les mêmes options de harnais et de modèle. [Journal et reprise](docs/architecture.md#journal-et-reprise)
+### Retrouver et reprendre un run
+
+```sh
+dw runs --limit 10
+dw inspect wf_xxxxxxxxxxxx
+dw inspect wf_xxxxxxxxxxxx --results
+dw resume wf_xxxxxxxxxxxx workflow.js
+```
+
+En format humain, `dw run` enregistre le run dans `.dw/runs/<runId>/journal.jsonl`. Passe `--journal-dir <dossier>` pour choisir un autre emplacement. `dw runs`, `dw inspect` et `dw resume` utilisent aussi `.dw/runs` par défaut. `dw inspect` relit les générations et les appels du journal. `--results` ajoute les résultats des appels réussis.
+
+`dw resume` relance le script sous le même identifiant et applique les règles d’invalidation D15. Pour reprendre à l’identique, réutilise le dossier de travail, les arguments, le harnais et le modèle du lancement. Si tu as utilisé un journal personnalisé, repasse son chemin aux commandes de suivi. [Journal et reprise](docs/architecture.md#journal-et-reprise)
 
 La reprise compare le dossier canonique et sa révision Git. Utilise `--resume-context <id>` pour versionner un profil de harnais ou un ensemble d’entrées qui change sans nouveau commit Git. Après un arrêt non confirmé, inspecte les effets du run avant d’utiliser `--acknowledge-unconfirmed`.
 
+Pour consulter ou reprendre un run via l’ancienne syntaxe, tu peux aussi utiliser `dw run workflow.js --journal-dir .dw/runs --resume wf_xxxxxxxxxxxx`. En JSON ou NDJSON, indique explicitement le journal avec cette syntaxe. Pour exécuter un script en mode humain sans journal, passe `--no-journal`.
+
 ### Suivre un run et l’intégrer dans une application
 
+Le CLI choisit une vue humaine si stdout est un terminal et le JSON si stdout est redirigé. `run`, `resume` et `demo` acceptent `--format human|json|ndjson`. Les commandes `init`, `check`, `runs` et `inspect` acceptent `human` ou `json`. `--no-color`, la présence de `NO_COLOR` ou `TERM=dumb` désactivent les couleurs.
+
+| Format | Sortie de `dw run` |
+| --- | --- |
+| `human` | Progression sur stderr, puis bilan et résultat sur stdout |
+| `json` ou `--json` | Un objet JSON final |
+| `ndjson` ou `--events` | Un objet JSON par ligne, puis un enregistrement `run.result` |
+
 ```sh
-node dist/cli.js run mon-workflow.js --executor opencode --permissions @permissions.json \
-  --cwd /chemin/vers/projet --journal-dir .dw/runs --events \
+dw run workflow.js --format json
+dw run workflow.js --executor opencode --permissions @permissions.json \
+  --cwd /chemin/vers/projet --journal-dir .dw/runs --format ndjson \
   --budget 5000 --concurrency 2 --timeout-ms 900000 --fail-on-agent-error
 ```
 
-`dw inspect <runId> --journal-dir .dw/runs` relit les générations et les appels disponibles dans le journal. Ajoute `--results` pour récupérer les résultats des appels réussis. Le réglage `--events` reste destiné au suivi en direct.
+Pour enregistrer un nouveau run en format machine, utilise `dw run` avec `--journal-dir <dossier>`.
 
-Le budget s’applique aux tokens de sortie. Une fois le plafond atteint, le runtime cesse de lancer de nouveaux agents. Les agents déjà partis peuvent dépasser ce total. `--cwd` désigne le répertoire de travail des agents.
+`--budget <jetons>` fixe le seuil de jetons de sortie au-delà duquel le runtime cesse de lancer de nouvelles tentatives. Les agents déjà en cours peuvent faire dépasser ce seuil. `--cwd` désigne le répertoire de travail des agents.
 
-Avec `--events`, stdout contient un objet JSON par ligne, chacun marqué `version: 1`. Les événements portent la paire `(executionId, seq)`, qui permet de les ordonner au sein d’une exécution. Une reprise conserve le `runId` et reçoit un nouvel `executionId`. La ligne finale `run.result` contient le résultat ou l’erreur, le statut du run et le code de sortie du CLI. Les diagnostics restent sur stderr.
+En NDJSON, chaque ligne porte `version: 1`. La paire `(executionId, seq)` permet d’ordonner les événements au sein d’une exécution. Une reprise conserve le `runId` et reçoit un nouvel `executionId`. La ligne finale `run.result` contient le résultat ou l’erreur, le statut du run et le code de sortie du CLI. Les diagnostics restent sur stderr.
 
 Le client doit lire stdout pendant le run. Si la file d’événements non livrés dépasse 1 Mio, le CLI demande l’arrêt du run et signale `EVENT_OUTPUT_FAILED` sur le flux où il peut encore écrire.
 
