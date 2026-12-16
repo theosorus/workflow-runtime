@@ -11,10 +11,20 @@ npm ci
 npm run typecheck
 npm test
 npm run build
-node dist/cli.js demo
+node dist/cli.js
+node dist/cli.js studio /chemin/vers/un/projet
 ```
 
-Lance `dw` sans argument pour ouvrir le menu dans un terminal interactif. `dw demo` exécute un workflow factice dans un dossier temporaire sans créer de journal. Pour utiliser la commande `dw` des exemples ci-dessous, exécute `npm link` depuis le dépôt après la compilation. Depuis le dépôt, `node dist/cli.js` est également disponible.
+Lance `dw` sans argument pour ouvrir le **Studio plein écran** dans un terminal interactif. `dw studio [dossier]` choisit le projet à afficher. Pour utiliser la commande `dw` des exemples ci-dessous, exécute `npm link` depuis le dépôt après la compilation. Depuis le dépôt, `node dist/cli.js` est également disponible.
+
+### Piloter un workflow dans le Studio
+
+- **Workflows** permet de cliquer sur un script détecté, d’en ouvrir un par son chemin ou d’en créer un. **Démo** lance un workflow factice dans un dossier temporaire. La commande `dw demo` propose aussi ce parcours en mode ligne.
+- **Préparer le run** ouvre un formulaire avec le harnais, le modèle, le dossier de travail, les arguments JSON, le budget de sortie et la concurrence. Le formulaire sélectionne la simulation par défaut. Le bouton **Lancer le run réel** apparaît après le choix d’un harnais réel.
+- **Run** affiche les agents, l’activité, l’usage et le résultat. Clique sur **Arrêter** ou presse Ctrl+C pour demander l’arrêt, puis sur **Journal** pour ouvrir son historique.
+- **Historique** affiche les runs journalisés et permet de cliquer sur **Reprendre**. Les paramètres d’un lancement sont réutilisés tant que le Studio reste ouvert. Après réouverture, renseigne le script et les paramètres d’origine dans le formulaire.
+
+Le Studio utilise le suivi souris SGR de xterm. Tab et Entrée permettent de naviguer et d’activer les contrôles, les flèches parcourent les listes et la molette fait défiler les volets. Utilise `dw studio --no-mouse` pour une session au clavier uniquement. Les commandes ligne restent disponibles dans un terminal sans plein écran. [Séquences de contrôle xterm](https://invisible-island.net/xterm/ctlseqs/ctlseqs.html)
 
 ### Créer et tester un workflow
 
