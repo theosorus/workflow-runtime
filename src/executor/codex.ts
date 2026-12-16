@@ -78,6 +78,7 @@ export class CodexExecutor implements Executor {
   private async runTurn(server: CodexAppServer, turn: CodexTurn, request: AgentRequest, ctx: ExecutorContext): Promise<AgentResult> {
     const signal = AbortSignal.any([request.signal, turn.policyViolation.signal]);
     const startup = AbortSignal.any([signal, AbortSignal.timeout(START_TIMEOUT_MS)]);
+    const outputSchema = codexOutputSchema(request.schema);
     let submitted = false;
     try {
       await waitForCodex(server.request('initialize', {
@@ -114,7 +115,7 @@ export class CodexExecutor implements Executor {
         threadId: turn.threadId,
         input: [{ type: 'text', text: request.prompt, text_elements: [] }],
         effort: typeof request.effort === 'string' ? request.effort : undefined,
-        outputSchema: codexOutputSchema(request.schema),
+        outputSchema,
       }).catch((error: unknown) => {
         // A rejection from the server confirms that it refused to start the turn.
         if (error instanceof CodexRpcError) submitted = false;
@@ -126,7 +127,7 @@ export class CodexExecutor implements Executor {
       if (!turn.turnId) throw new Error('Codex turn/start omitted the turn ID');
       await waitForCodex(Promise.race([turn.completion.promise, server.disconnect]), signal);
       if (signal.aborted) return failure(stopReason(turn));
-      return turn.result();
+      return turn.result(outputSchema !== undefined);
     } catch (error) {
       if (submitted && !turn.finished && turn.threadId && turn.turnId) {
         // The interrupt RPC acknowledges the request. The terminal notification confirms the stop.
@@ -138,9 +139,10 @@ export class CodexExecutor implements Executor {
         return failure({ code: 'STOP_UNCONFIRMED', message: `Codex could not confirm the turn stopped (${errorInfo(error).message})` });
       }
       if (signal.aborted) return failure(stopReason(turn));
-      return error instanceof CodexRpcError
-        ? failure(codexError(error.body, 'HARNESS'))
-        : failure({ code: 'HARNESS', message: errorInfo(error).message });
+      if (error instanceof CodexRpcError) {
+        return failure(turn.classifyError(error.body, outputSchema !== undefined, 'HARNESS'));
+      }
+      return failure({ code: 'HARNESS', message: errorInfo(error).message });
     }
   }
 }
@@ -211,16 +213,27 @@ class CodexTurn {
     }
   }
 
-  result(): AgentResult {
+  result(nativeSchema: boolean): AgentResult {
     const status = this.finished?.['status'];
     if (status === 'interrupted') return failure({ code: 'ABORTED', message: 'Codex agent interrupted' });
-    if (status === 'failed') return failure(codexError(rpcObject(this.finished?.['error'])));
+    if (status === 'failed') return failure(this.classifyError(rpcObject(this.finished?.['error']), nativeSchema));
     if (status !== 'completed') return failure({ code: 'HARNESS', message: 'Codex returned an unknown terminal turn status' });
     const items = this.finished?.['items'];
     if (this.answer === undefined && this.finalAnswer === undefined && Array.isArray(items)) {
       for (const item of items) this.noteAnswer(rpcObject(item));
     }
     return { status: 'ok', text: this.finalAnswer ?? this.answer ?? '' };
+  }
+
+  classifyError(error: RpcObject, nativeSchema: boolean, fallback?: string): AgentError {
+    const normalized = codexError(error, fallback);
+    if (!nativeSchema || this.startedTools.size > 0 || (this.usage?.output ?? 0) > 0) return normalized;
+    const detail = `${normalized.message}\n${text(error['additionalDetails']) ?? ''}`;
+    if (/\binvalid_json_schema\b|invalid schema for response[_ ]format/i.test(detail) ||
+      /(?:text\.format|response_format|outputSchema)[^\n]{0,100}(?:not supported|unsupported)/i.test(detail)) {
+      return { ...normalized, code: 'OUTPUT_SCHEMA_REJECTED' };
+    }
+    return normalized;
   }
 
   metadata(): Pick<AgentResult, 'usage' | 'session' | 'model' | 'observedModels'> {
@@ -345,22 +358,26 @@ function tokens(value: unknown): number {
 // Only send simple, closed schemas natively. Open-ended objects and other
 // workflow schema keywords still use the runtime's JSON prompt and validation.
 function codexOutputSchema(schema: JsonSchema | undefined): JsonSchema | undefined {
-  return schema?.['type'] === 'object' && isSimpleStrictSchema(schema) ? schema : undefined;
+  const size = { properties: 0, nameBytes: 0 };
+  return schema?.['type'] === 'object' && isSimpleStrictSchema(schema, 1, size) ? schema : undefined;
 }
 
-function isSimpleStrictSchema(raw: unknown): boolean {
+function isSimpleStrictSchema(raw: unknown, depth: number, size: { properties: number; nameBytes: number }): boolean {
   const schema = rpcObject(raw);
   const { type, properties, required, additionalProperties, items } = schema;
   const keys = Object.keys(schema).filter((key) => key !== 'description' && key !== 'type');
   switch (type) {
     case 'object': {
       const fields = Object.entries(rpcObject(properties));
-      return keys.every((key) => key === 'properties' || key === 'required' || key === 'additionalProperties')
+      size.properties += fields.length;
+      for (const [name] of fields) size.nameBytes += Buffer.byteLength(name);
+      return depth <= 10 && size.properties <= 5000 && size.nameBytes <= 120_000
+        && keys.every((key) => key === 'properties' || key === 'required' || key === 'additionalProperties')
         && properties !== undefined && additionalProperties === false && Array.isArray(required) && required.length === fields.length
-        && fields.every(([name, child]) => required.includes(name) && isSimpleStrictSchema(child));
+        && fields.every(([name, child]) => required.includes(name) && isSimpleStrictSchema(child, depth + 1, size));
     }
     case 'array':
-      return keys.length === 1 && keys[0] === 'items' && isSimpleStrictSchema(items);
+      return depth <= 10 && keys.length === 1 && keys[0] === 'items' && isSimpleStrictSchema(items, depth + 1, size);
     case 'string':
     case 'number':
     case 'integer':

@@ -388,6 +388,7 @@ async function attemptLoop(call: PreparedCall, cwd: string, usage: Usage, progre
   const firstPrompt = schema && !native ? structuredOutputPrompt(call.prompt, schema.schema) : call.prompt;
   let prompt = firstPrompt;
   let failures = 0;
+  let sendSchema = schema !== undefined;
 
   for (let attempt = 1; ; attempt++) {
     if (attempt > 1) run.checkBudget();
@@ -402,7 +403,7 @@ async function attemptLoop(call: PreparedCall, cwd: string, usage: Usage, progre
       ...(call.allowedModels === undefined ? {} : { allowedModels: call.allowedModels }),
       ...(run.budgetTotal === null ? {} : { budget: run.budgetTotal }),
       ...(options.effort === undefined ? {} : { effort: options.effort }),
-      ...(schema === undefined ? {} : { schema: schema.schema }),
+      ...(!sendSchema || schema === undefined ? {} : { schema: schema.schema }),
       ...(options.agentType === undefined ? {} : { agentType: options.agentType }),
       ...(call.ref.phase === undefined ? {} : { phase: call.ref.phase }),
     };
@@ -421,6 +422,12 @@ async function attemptLoop(call: PreparedCall, cwd: string, usage: Usage, progre
       const message = result.error?.message ?? 'the harness did not confirm the agent stopped';
       run.noteUnconfirmedStop(message, call.canWrite);
       return { status: 'error', thrown: true, error: { name: 'AgentError', message, code, kind: 'Error' } };
+    }
+    if (result.status === 'error' && code === 'OUTPUT_SCHEMA_REJECTED' && !native && sendSchema && !run.signal.aborted) {
+      // The prompt already contains the schema. Keep validating it locally and
+      // let the normal admission check account for this extra attempt.
+      sendSchema = false;
+      continue;
     }
     if (result.status === 'error' && (code === CAPABILITY_ERROR_CODE || code === STRUCTURED_OUTPUT_ERROR_CODE)) {
       // The executor found out at run time that it cannot do what was asked

@@ -100,6 +100,8 @@ export const AGENT_ERROR_CODES = [
   'CAPABILITY',
   /** No output matching the schema after the harness's own retries. */
   'STRUCTURED_OUTPUT',
+  /** An optional native format was refused before inference. Retry with the JSON prompt alone. */
+  'OUTPUT_SCHEMA_REJECTED',
   /** The provider's usage or rate limit: retrying later can work. See `resetsAt`. */
   'USAGE_LIMIT',
   /** Credentials missing, expired or refused. */

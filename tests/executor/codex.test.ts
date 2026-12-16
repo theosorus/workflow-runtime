@@ -26,7 +26,13 @@ for await (const line of createInterface({ input: process.stdin })) {
     assert.deepEqual(result, { decision: 'decline' });
     notify('item/completed', { item: { type: 'commandExecution', id: 'command', command: 'pwd', status: 'completed', exitCode: 0, aggregatedOutput: process.cwd() } });
     answer('Still working', 'commentary');
-    answer(prompt.includes('Your final answer') ? '{"answer":"pong"}' : 'pong', 'final_answer');
+    let output = prompt.includes('Your final answer') ? '{"answer":"pong"}' : 'pong';
+    if (prompt.startsWith('deep schema')) {
+      let nested = 'pong';
+      for (let depth = 0; depth < 12; depth++) nested = { x: nested };
+      output = JSON.stringify(nested);
+    }
+    answer(output, 'final_answer');
     completed('completed');
     continue;
   }
@@ -52,8 +58,12 @@ for await (const line of createInterface({ input: process.stdin })) {
     if (prompt === 'budget guard') assert.ok(delegationChecked);
     if (prompt.includes('Your final answer')) assert.equal(params.effort, 'high');
     if (prompt.startsWith('strict')) assert.equal(params.outputSchema.additionalProperties, false);
-    else assert.equal(params.outputSchema, undefined);
+    else if (!prompt.startsWith('provider rejects')) assert.equal(params.outputSchema, undefined);
     emit({ id, result: { turn: { id: 'turn', status: 'inProgress' } } });
+    if (prompt.startsWith('provider rejects') && params.outputSchema) {
+      completed('failed', { message: "Invalid schema for response_format 'codex_output_schema'", codexErrorInfo: 'badRequest' });
+      continue;
+    }
     notify('item/started', { item: { type: 'commandExecution', id: 'command', command: 'pwd', status: 'inProgress' } });
     notify('thread/tokenUsage/updated', { tokenUsage: { total: { inputTokens: 21, outputTokens: 8, cachedInputTokens: 3, cacheWriteInputTokens: 2, reasoningOutputTokens: 5 } } });
     if (prompt === 'interrupt') continue;
@@ -156,6 +166,32 @@ describe('Codex adapter', () => {
       })`), cwd, executors: [executor],
     });
     expect(result.result).toEqual({ answer: 'pong' });
+  }));
+
+  it('retries rejected native formats with local schema validation', () => withCodex(async (executor, cwd) => {
+    const result = await runWorkflow({
+      script: script(`return await agent('provider rejects', { effort: 'high', schema: {
+        type: 'object', properties: { answer: { type: 'string' } }, required: ['answer'], additionalProperties: false,
+      } })`), cwd, executors: [executor],
+    });
+    expect(result.result).toEqual({ answer: 'pong' });
+    expect(result.agents[0]?.attempts).toBe(2);
+    expect(result.usage.output).toBe(8);
+  }));
+
+  it('keeps deeply nested closed schemas on local validation from the first attempt', () => withCodex(async (executor, cwd) => {
+    let schema: Record<string, unknown> = { type: 'string' };
+    let answer: unknown = 'pong';
+    for (let depth = 0; depth < 12; depth++) {
+      schema = { type: 'object', properties: { x: schema }, required: ['x'], additionalProperties: false };
+      answer = { x: answer };
+    }
+    const result = await runWorkflow({
+      script: script("return await agent('deep schema', { effort: 'high', schema: args })"),
+      args: schema, cwd, executors: [executor],
+    });
+    expect(result.result).toEqual(answer);
+    expect(result.agents[0]?.attempts).toBe(1);
   }));
 
   it('marks a disconnected turn as unconfirmed', () => withCodex(async (executor, cwd) => {
