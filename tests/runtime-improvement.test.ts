@@ -45,6 +45,17 @@ describe('runtime improvement workflow', () => {
     expect(limited.result).toMatchObject({ recommendation: null });
     expect(exhausted.calls.every(({ request }) => request.label !== 'Contre-revue')).toBe(true);
   });
+
+  it('keeps a single read tool when supplied with excerpts', async () => {
+    const executor = new FakeExecutor();
+    await runWorkflow({
+      scriptPath, executors: [executor],
+      args: { excerpts: [{ file: finding.file, firstLine: 1, lastLine: 1, code: 'export const value = 42;' }] },
+    });
+    expect(executor.calls).toHaveLength(2);
+    expect(executor.calls[0]?.request.prompt).toContain('export const value = 42;');
+    expect(executor.calls.every(({ request }) => request.permissions.tools?.allow?.join() === 'read')).toBe(true);
+  });
 });
 
 describe('runtime improvement monitor', () => {
