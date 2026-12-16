@@ -28,6 +28,7 @@ type Row = Segment[];
 interface Page {
   rows: Row[];
   maxDetailOffset?: number;
+  historyList?: StudioFrame['historyList'];
 }
 
 const historyStates = {
@@ -81,9 +82,14 @@ export function renderStudio(state: StudioState, size: { columns: number; rows: 
     : state.tab === 'history' ? historyPage(state, width, bodyHeight)
     : runPage(state, width, bodyHeight);
   const rows = [...header, ...fill(page.rows, bodyHeight), ...footer];
+  const list = page.historyList;
   return {
     ...draw(rows, width, height, margin, state.focus, color),
     ...(page.maxDetailOffset === undefined ? {} : { maxDetailOffset: page.maxDetailOffset }),
+    ...(list === undefined ? {} : { historyList: {
+      top: list.top + header.length, bottom: list.bottom + header.length,
+      left: list.left + margin, right: list.right + margin,
+    } }),
   };
 }
 
@@ -217,7 +223,11 @@ function historyPage(state: StudioState, width: number, height: number): Page {
   ] : [];
   const document = historyDocument(state, layout.rightWidth);
   const detail = scrollDocument(document, layout.rightWidth, Math.max(0, layout.rightHeight - heading.length), state.detailOffset);
-  return { rows: [commands, [], ...combine(layout, selection, [...heading, ...detail.rows])], maxDetailOffset: detail.maxDetailOffset };
+  return {
+    rows: [commands, [], ...combine(layout, selection, [...heading, ...detail.rows])],
+    maxDetailOffset: detail.maxDetailOffset,
+    ...(layout.leftHeight > 0 ? { historyList: { top: 3, bottom: 2 + layout.leftHeight, left: 1, right: layout.leftWidth } } : {}),
+  };
 }
 
 function historyDocument(state: StudioState, width: number): Row[] {

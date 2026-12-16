@@ -101,4 +101,6 @@ export interface StudioFrame {
   actions: string[];
   /** Maximum useful vertical offset in the active main document. */
   maxDetailOffset?: number;
+  /** Visible history list, with inclusive 1-based terminal coordinates. */
+  historyList?: { top: number; bottom: number; left: number; right: number };
 }

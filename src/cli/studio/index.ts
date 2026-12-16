@@ -128,8 +128,10 @@ class Studio {
         if (hit) this.activate(hit.action);
       } else if (!this.state.editor) {
         const delta = event.action === 'wheel-up' ? -3 : 3;
-        const leftPane = event.column < this.terminal.size.columns * 0.38;
-        if (!this.state.form && (this.state.tab === 'workflows' || (this.state.tab === 'history' && leftPane))) {
+        const list = this.frame.historyList;
+        const onHistoryList = list && event.row >= list.top && event.row <= list.bottom
+          && event.column >= list.left && event.column <= list.right;
+        if (!this.state.form && (this.state.tab === 'workflows' || onHistoryList)) {
           this.scrollList(delta);
         } else if (this.selectingAgent() && this.frame.hits.some((hit) => hit.action.startsWith('agent:')
           && hit.row === event.row && event.column <= hit.end)) {

@@ -172,6 +172,29 @@ describe('Studio terminal rendering', () => {
     expect(frame.actions).not.toContain('resume');
   });
 
+  it('reports the actual history list bounds for mouse-wheel routing in both layouts', () => {
+    const state = studio({
+      tab: 'history',
+      history: [{
+        runId: 'wf_list', path: 'journal.jsonl', workflow: 'Wheel', status: 'completed', updatedAt: 1000,
+        started: 1, reused: 0, incompleteTail: false, unfinishedWriters: 0,
+      }],
+    });
+    const wide = renderStudio(state, { columns: 100, rows: 24 }, false);
+    const narrow = renderStudio(state, { columns: 54, rows: 24 }, false);
+    for (const frame of [wide, narrow]) {
+      const list = frame.historyList!;
+      const selected = frame.hits.find(({ action }) => action === 'history:0')!;
+      expect(selected.row).toBeGreaterThanOrEqual(list.top);
+      expect(selected.row).toBeLessThanOrEqual(list.bottom);
+      expect(selected.start).toBeGreaterThanOrEqual(list.left);
+      expect(selected.end).toBeLessThanOrEqual(list.right);
+    }
+    const resume = narrow.hits.find(({ action }) => action === 'resume')!;
+    expect(resume.start).toBeLessThan(narrow.historyList!.right);
+    expect(resume.row).toBeGreaterThan(narrow.historyList!.bottom);
+  });
+
   it('labels an actual launch and keeps raw arguments inside the editor only', () => {
     const form = { script: 'workflow.js', cwd: '/projet', executor: 'codex', args: '{"cle":"valeur"}', model: '', budget: '100', concurrency: '4' } as const;
     const page = renderStudio(studio({ form }), { columns: 92, rows: 22 }, false);
