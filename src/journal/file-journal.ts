@@ -2,7 +2,16 @@ import { randomUUID } from 'node:crypto';
 import { appendFile, copyFile, link, mkdir, open, readFile, readdir, stat, truncate, unlink, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { WorkflowError } from '../errors.js';
-import { INTERVAL_REPLAY, JOURNAL_BACKUP, JOURNAL_FILE, JOURNAL_FORMAT, parseJournal, type GenerationLine, type JournalLine } from './format.js';
+import {
+  INTERVAL_REPLAY,
+  JOURNAL_BACKUP,
+  JOURNAL_FILE,
+  JOURNAL_FORMAT,
+  parseJournal,
+  resumeReference,
+  type GenerationLine,
+  type JournalLine,
+} from './format.js';
 import { ResumeScheduler, type SchedulerSink } from './scheduler.js';
 import type {
   BarrierCause,
@@ -169,6 +178,7 @@ export class FileJournal implements Journal {
         racyScopes: summary.racyScopes,
         ...(summary.unconfirmed === undefined ? {} : { unconfirmed: summary.unconfirmed }),
         ...(summary.childScripts === undefined ? {} : { childScripts: summary.childScripts }),
+        ...(summary.contextKey === undefined ? {} : { contextKey: summary.contextKey }),
       } satisfies JournalLine);
     } catch (error) {
       throw journalError(error, `cannot close the journal ${this.path}`);
@@ -228,13 +238,16 @@ export class FileJournal implements Journal {
       await this.writer.append(this.header(run));
       return { path: this.path, generation: 0 };
     }
-    const contextChanged = run.contextKey !== undefined && run.contextKey !== previous?.contextKey;
+    // The previous generation's agents may have moved the context themselves
+    // (a commit): compare with the state it left behind when it recorded it.
+    const reference = previous === undefined ? undefined : resumeReference(previous);
+    const contextChanged = run.contextKey !== undefined && run.contextKey !== reference;
     const entries = contextChanged ? [] : state.entries;
     const discarded = contextChanged ? { reason: 'context-changed' as const, entries: state.entries.length } : undefined;
     const resumed = { fromGeneration: this.generation - 1, entries: entries.length, ...(discarded === undefined ? {} : { discarded }) };
     const ranChildren = entries.some((call) => /(?:^|[/.])wf\d+(?:$|[/.])/.test(call.path));
     let samePlan = run.planKey !== undefined && run.planKey === previous?.planKey &&
-      run.scriptHash === previous.scriptHash && run.contextKey === previous.contextKey &&
+      run.scriptHash === previous.scriptHash && run.contextKey === reference &&
       !previous.unconfirmed;
     if (samePlan) {
       // Previous versions only recorded the parent script hash.

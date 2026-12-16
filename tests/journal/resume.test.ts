@@ -5,7 +5,7 @@ import type { RunEvent } from '../../src/events/types.js';
 import { FakeExecutor, type FakeExecutorOptions } from '../../src/executor/fake.js';
 import { FileJournal } from '../../src/journal/file-journal.js';
 import { readJournal } from '../../src/journal/format.js';
-import type { JournalRunInfo, RerunInfo } from '../../src/journal/types.js';
+import type { JournalRunInfo, JournalRunSummary, RerunInfo } from '../../src/journal/types.js';
 import { RunFailedError, runWorkflow, type RunResult, type RunWorkflowOptions } from '../../src/run.js';
 import { eventsOf, script, withTempDir } from '../helpers.js';
 import { SHAPES, shapeScript, simExecutor } from './sim.js';
@@ -58,7 +58,8 @@ describe('journal file', () => {
       expect(all[1]?.['key']).toBe(`|${all[1]?.['contentHash'] as string}#0`);
       expect(all[2]).toMatchObject({ seq: 0, status: 'ok', value: 'R:plan', usage: { output: 5 }, attempts: 1 });
       expect(all[3]).toMatchObject({ seq: 1, slot: 'a1', canWrite: true });
-      expect(all[5]).toEqual({ type: 'end', status: 'completed', racyScopes: [] });
+      // Outside a Git repository the context cannot move: the end matches the start.
+      expect(all[5]).toEqual({ type: 'end', status: 'completed', racyScopes: [], contextKey: all[0]?.['contextKey'] });
       const mode = (await stat(join(dir, 'wf_journal1', 'journal.jsonl'))).mode & 0o777;
       expect(mode).toBe(0o600);
     });
@@ -258,8 +259,11 @@ describe('resume (D15)', () => {
         const executor = echo();
         const journal = new FileJournal({ dir, runId, resume });
         const open = journal.open.bind(journal);
+        const end = journal.end.bind(journal);
         journal.open = ({ contextKey: _ignored, ...info }: JournalRunInfo) =>
           open({ ...info, ...(contextKey === undefined ? {} : { contextKey }) });
+        journal.end = ({ contextKey: _ended, ...summary }: JournalRunSummary) =>
+          end({ ...summary, ...(contextKey === undefined ? {} : { contextKey }) });
         return runWorkflow({ script: script(`return await agent('read', ${RO})`), executors: [executor], journal });
       };
       await run(false);

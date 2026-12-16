@@ -1,6 +1,6 @@
 # Architecture du runtime
 
-Au 2026-12-16, le noyau, le journal persistant D15 et les adaptateurs Claude Code et OpenCode ont passé la revue finale du workflow. Le contrat `Executor` décrit ci-dessous correspond à leur implémentation (Q4). Les décisions vivent dans `decisions.md`, le comportement visé dans `claude-code-compat.md` et les capacités des adaptateurs dans `harnesses.md`.
+Au 2026-12-16, le noyau, le journal persistant D15 et les adaptateurs Claude Code, OpenCode et Codex ont passé une revue adverse ; ses corrections sont décrites dans les sections concernées. Le contrat `Executor` décrit ci-dessous correspond à leur implémentation (Q4). Les décisions vivent dans `decisions.md`, le comportement visé dans `claude-code-compat.md` et les capacités des adaptateurs dans `harnesses.md`.
 
 ## Vue d'ensemble
 
@@ -12,8 +12,8 @@ run.ts (runWorkflow) ──> runtime/ (RunContext partagé, portées, plafonds, 
                  │                │
                  v                v
                vm/ (royaume du script)   executor/ (contrat, registre, autorisations D5,
-                 │    hooks agent,        permissions D6, adaptateurs Claude Code
-                 │    parallel, ...       et OpenCode, FakeExecutor)
+                 │    hooks agent,        permissions D6, adaptateurs Claude Code,
+                 │    parallel, ...       OpenCode et Codex, FakeExecutor)
                  └──── pont hôte ──────────────┘
                                   │
                        journal/ (D15 : fichier dw-journal/1, reprise)
@@ -29,11 +29,11 @@ Le script ne voit que des objets de son propre royaume `node:vm`. Tout le reste 
 | `src/script/` | `load.ts` analyse le script avec acorn, extrait `export const meta`, refuse `import`, `import()`, `import.meta`, `require()` et les autres exports, détecte `Date.now`, `Math.random`, `Date()` et `new Date()` sans argument. Toutes les erreurs sortent ensemble dans une `ScriptLoadError` avec ligne et colonne. `meta.ts` évalue le littéral pur et vérifie les champs. |
 | `src/vm/` | `bootstrap.ts` : code exécuté dans chaque contexte avant le script (hooks, cales de déterminisme, copie des valeurs). `sandbox.ts` : création du contexte, compilation du corps dans une fonction async, appel des fonctions du script. `marshal.ts` : copie des valeurs du script vers l'hôte. |
 | `src/runtime/` | `context.ts` : `RunContext`, l'état partagé par un run et ses sous-workflows. `agent.ts` : chemin complet d'un appel `agent()`. `combinators.ts` : `parallel()` et `pipeline()`. `workflow.ts` : exécution d'un script, pont hôte, `workflow()`. `scope.ts` : portées et `AsyncLocalStorage`. `options.ts`, `schema.ts`, `semaphore.ts`, `worktree.ts`, `hash.ts`. |
-| `src/executor/` | Contrat `Executor` (`types.ts`), registre, configuration des exécuteurs et modèles autorisés (`authorization.ts`, D5), trous de permissions, `canWrite` et `planCall` (`permissions.ts`, D6), vocabulaire abstrait des outils (`tools.ts`), adaptateur Claude Code (`claude-code.ts`), adaptateur OpenCode (`opencode.ts`, et `opencode-api.ts` pour le serveur et le client du SDK), `FakeExecutor` (`fake.ts`). |
+| `src/executor/` | Contrat `Executor` (`types.ts`), registre, configuration des exécuteurs et modèles autorisés (`authorization.ts`, D5), trous de permissions, `canWrite` et `planCall` (`permissions.ts`, D6), vocabulaire abstrait des outils (`tools.ts`), adaptateur Claude Code (`claude-code.ts`), adaptateur OpenCode (`opencode.ts`, et `opencode-api.ts` pour le serveur et le client du SDK), adaptateur Codex (`codex.ts`, et `codex-api.ts` pour l'App Server), `FakeExecutor` (`fake.ts`). |
 | `src/journal/` | Interface `Journal` appelée par `agent()` (`types.ts`). `NoReuseJournal` : en mémoire, ne réutilise rien (défaut sans `journalDir`). `FileJournal` (`file-journal.ts`) : fichier `<journalDir>/<runId>/journal.jsonl`, verrou, reprise. `format.ts` : lignes du format `dw-journal/1`, lecture tolérante à une dernière ligne coupée, repli des générations. `writer.ts` : écriture append puis fsync par lots. `scheduler.ts` : la règle D15 à la reprise. |
 | `src/events/` | Types des événements et émetteur (`RunEventEmitter`). |
 | `src/run.ts` | API publique `runWorkflow()`. |
-| `src/cli.ts` | Commande `dw run <script> [--args ...] [--executor ...] [--permissions ...]`. |
+| `src/cli.ts`, `src/cli/` | Commande `dw` (`run`, `resume`, `runs`, `inspect`, `check`, `graph`, `init`, `demo`, `studio`), vues humaines, sortie JSON et NDJSON, Studio plein écran. Usage : README. |
 | `scripts/` | Essais réels contre les harnais installés (`smoke-*.ts`), lancés sur `dist/` après `npm run build`. Pas des tests : ils dépensent des jetons. |
 
 ## Chemin d'un appel `agent(prompt, opts)`
@@ -42,17 +42,17 @@ Le script ne voit que des objets de son propre royaume `node:vm`. Tout le reste 
 2. **Portée.** Le pont lit la portée courante dans l'`AsyncLocalStorage`, de façon synchrone : l'ordre des appels dans une portée est l'ordre du script.
 3. **Validation**, toujours synchrone : prompt de type chaîne, options copiées côté hôte (`toHost`) puis validées. Les options de Claude Code gardent leur sens ; une clé inconnue au premier niveau est ignorée ; une clé inconnue sous `dw` est une erreur.
 4. **Exécuteur et autorisations.** `dw.executor`, sinon l'exécuteur par défaut. Exécuteur inconnu, désactivé ou modèle refusé (D5) : exception, avant tout lancement. `agentType` sur un exécuteur sans la capacité : exception de capacité. Schema compilé par ajv ; schema invalide : exception. Puis `executor.plan()` : l'exécuteur traduit les permissions (trous, garantie de lecture seule) et peut refuser l'appel (modèle mal formé pour OpenCode...) : exception `CAPABILITY`, toujours avant le journal.
-5. **Plafonds.** Compteur d'agents (1 000 par défaut), puis budget. Le compteur est incrémenté ensuite.
+5. **Plafond d'agents** (1 000 par défaut), puis le compteur est incrémenté. Le budget n'est pas vérifié ici, pour qu'un résultat en cache reste servi une fois le seuil atteint (étape 8).
 6. **Identité.** Hash sha256 du contenu canonique (prompt, exécuteur, version de protocole, modèle effectif, effort, schema, isolation, agentType, permissions), index local, slot, numéro d'occurrence dans la portée. Mise à jour de la règle "racy" de la portée. `freshInputs` : un nouveau résultat (différent de celui enregistré) a-t-il atteint la lignée de l'appel ?
 7. **Journal.** `journal.begin(call)` reçoit l'identité, le chemin, la slot, `canWrite`, `freshInputs` et le contenu. Réponse `hit` : le résultat enregistré est rendu sans lancer d'agent (événement `agent.cached` avec la référence de l'appel d'origine). Réponse `live` : on continue, avec la raison de la relance sur un run repris. À la reprise, `begin` peut attendre (voir "Journal et reprise").
-8. **Concurrence.** Sémaphore FIFO partagé par tout le run, sous-workflows compris. Une fois la place obtenue, le budget est revérifié (d'autres agents ont pu le dépenser pendant l'attente). Un appel `live` compte comme "occupé" pour le journal jusqu'à l'enregistrement de son résultat.
+8. **Concurrence et budget.** Sémaphore FIFO partagé par tout le run, sous-workflows compris. Une fois la place obtenue, le budget est vérifié (d'autres agents ont pu le dépenser pendant l'attente), puis de nouveau juste avant le lancement et avant chaque nouvelle tentative de sortie structurée. Le seuil porte sur les jetons de sortie dépensés pendant cette exécution. Un appel refusé pour le budget lève `WorkflowBudgetExceededError` ; il a déjà sa place dans le compteur d'agents et dans `agents`, avec `agent.error`. Un appel `live` compte comme "occupé" pour le journal jusqu'à l'enregistrement de son résultat.
 9. **Worktree** si `isolation: 'worktree'` : création sérialisée, `cwd` de l'agent placé dans le worktree.
 10. **Permissions et démarrage.** Un événement `permission.gap` par trou que `plan()` a trouvé (lecture seule non garantie, outil sans équivalent, traduction inexacte), avec les outils concernés. Puis `journal.start(call)` : la ligne `started` est sur disque (fsync) avant que l'agent puisse avoir le moindre effet ; un échec arrête le run (`JOURNAL_IO`). Puis `agent.start`, avec la raison de la relance sur un run repris.
 11. **Exécution.** `executor.run(request, ctx)`. Pendant l'exécution, `ctx.onActivity` produit des événements `agent.activity` et `ctx.onUsage` (usage cumulé de la tentative) des événements `agent.usage` ; cet usage compte tout de suite dans l'usage de l'agent et du run, donc dans `budget.spent()`, puis l'usage final du résultat le remplace. Sans schema : le texte. Avec schema et sortie structurée native : l'objet, revalidé ; invalide ou absent : exception. Sans sortie native : le prompt reçoit le schema, la réponse est extraite (texte entier, bloc de code, ou accolades extrêmes) et validée ; en cas d'échec, nouvel appel avec le message d'erreur et la réponse précédente, 5 échecs au plus, puis exception. L'usage de chaque tentative compte dans le budget.
 12. **Fin.** Worktree supprimé s'il est resté propre, place rendue, `agent.end` ou `agent.error` (avec le modèle réellement utilisé et la session du harnais quand l'exécuteur les donne), `journal.record(call, outcome)`. Si le run s'est arrêté pendant l'appel et que l'appel n'a pas abouti, l'issue est marquée `interrupted` : le journal n'écrit pas de résultat, et une reprise verra l'appel comme inachevé. Statut `skipped` ou erreur terminale : `null`. Erreurs de capacité, de sortie structurée, de budget après attente, de worktree : exception.
 13. **Retour dans le script.** Le pont appelle `ok(valeur)` ; le code du royaume recopie la valeur avec ses propres constructeurs avant de résoudre la promesse.
 
-`parallel()` et `pipeline()` suivent le même schéma : vérifications dans l'ordre de Claude Code (tableau, plafond de 4 096, vide, plafonds et budget, type des fonctions), ouverture d'une portée par branche, par item et par étape, puis appel des fonctions du script par le pont.
+`parallel()` et `pipeline()` suivent le même schéma : vérifications dans l'ordre de Claude Code (tableau, plafond de 4 096, vide, plafond d'agents, type des fonctions), ouverture d'une portée par branche, par item et par étape, puis appel des fonctions du script par le pont. Le budget n'est pas vérifié à l'entrée (écart avec Claude Code, voir la fin du document) : chaque agent le vérifie, et un agent refusé devient `null` avec la ligne de synthèse.
 
 ## Le royaume du script
 
@@ -63,7 +63,8 @@ D17 : `node:vm` assure le déterminisme, pas la sécurité. Les règles suivent 
 - Globaux ajoutés aux intrinsics : `agent`, `parallel`, `pipeline`, `workflow`, `phase`, `log`, `args`, `budget`, `console`. Pas de `require`, `process`, timers, `fetch`, `structuredClone`.
 - Toute valeur venue de l'hôte (args, résultats d'agents, résultats de sous-workflows, hits du journal) est recréée dans le royaume par une fonction du bootstrap, qui utilise des intrinsics capturés avant l'exécution du script. Les promesses rendues au script sont créées dans le royaume. Le pont ne lève jamais d'exception vers le script : les erreurs arrivent sous forme de descripteurs (`name`, `message`, `code`, type) et deviennent des `Error`, `TypeError` ou `RangeError` du royaume.
 - L'hôte n'attend jamais (`await`) une valeur du script : un thenable écrit par le script recevrait des fonctions hôtes. Le bootstrap fournit `invoke` et `settle`, qui appellent la fonction du script, attendent dans le royaume, et rapportent le résultat par un rappel.
-- Déterminisme : `Date` est remplacé par une fonction qui lève sans argument ou appelée sans `new`, délègue sinon au vrai `Date` par `Reflect.construct`, et partage son prototype ; `Date.prototype.constructor` pointe sur le remplaçant, donc le vrai `Date` est inatteignable. `Date.now`, `Math.random`, `Intl.DateTimeFormat#format()` et `#formatToParts()` sans date, et `Temporal.Now` s'il existe, lèvent avec un message qui renvoie vers `args`.
+- Déterminisme : `Date` est remplacé par une fonction qui lève sans argument ou appelée sans `new`, délègue sinon au vrai `Date` par `Reflect.construct`, et partage son prototype ; `Date.prototype.constructor` pointe sur le remplaçant, donc le vrai `Date` est inatteignable. `Date.now`, `Math.random`, `Intl.DateTimeFormat#format()` et `#formatToParts()` sans date, et `Temporal.Now` s'il existe, lèvent avec un message qui renvoie vers `args`. `Atomics.wait()` et `Atomics.waitAsync()` lèvent aussi : leur délai est la seule minuterie des intrinsics (un script pourrait mettre un agent en course contre l'horloge), et `Atomics.wait()` bloquerait la boucle d'événements de l'hôte.
+- Restent hors des cales, parce qu'ils ne lisent ni l'horloge ni l'aléa : le ramasse-miettes (`WeakRef`, `FinalizationRegistry`), le fuseau horaire et la locale de l'hôte (méthodes locales de `Date`, `Intl` sans option explicite).
 - `console.*` et `log()` formatent leurs arguments dans le royaume (chaîne telle quelle, sinon JSON, sinon `String`) : `util.inspect` côté hôte aurait appelé des méthodes du script avec des objets hôtes.
 - Chaque sous-workflow a son propre royaume.
 
@@ -83,7 +84,7 @@ Entrées nouvelles (`freshInputs`), pour distinguer à la reprise "l'appel a ét
 
 ### Contrat Executor (Q4)
 
-Écrit avec les deux premiers adaptateurs (Claude Code et OpenCode), comme le proposait Q4. Contrat de l'étape 3, pas une décision : à valider avant de l'inscrire dans `decisions.md`.
+Écrit avec les deux premiers adaptateurs (Claude Code et OpenCode), comme le proposait Q4, puis éprouvé par un troisième (Codex) sans changer de forme. Ce qui suit décrit le contrat implémenté dans `src/executor/types.ts` au 2026-12-16. Ce n'est pas une décision : à valider avant de l'inscrire dans `decisions.md`.
 
 ```ts
 interface Executor {
@@ -91,26 +92,72 @@ interface Executor {
   readonly protocolVersion: string;          // entre dans l'identité d'un appel (D15)
   readonly capabilities: ExecutorCapabilities;
   plan?(input: CallPlanInput): CallPlan;     // synchrone, avant le journal ; lève pour refuser
+  matchesModel?(allowed: string, observed: string): boolean; // alias autorisé contre modèle observé
   run(request: AgentRequest, ctx: ExecutorContext): Promise<AgentResult>;
   close?(): Promise<void>;                   // appelé par le propriétaire de l'exécuteur, jamais par le runtime
 }
 ```
 
-- **Capacités** (déclaration honnête de ce que l'adaptateur fait vraiment) : `structuredOutput` (`native` ou `none`), `enforceReadOnly`, `toolLists`, `streamingUsage`, `cancel`, `mcp`, `skills`, `agentType`. Le runtime s'en sert avant de lancer l'agent : `agentType` refusé sans la capacité, schema validé et relancé par le runtime sans sortie native, trous de permissions déduits des capacités quand l'exécuteur n'a pas de `plan()`.
-- **`plan(input)`** reçoit les permissions, le modèle effectif, l'effort, l'`agentType` et le schema. Il rend `{ gaps, readOnly }` : les trous deviennent des événements `permission.gap` (avec `tools`), `readOnly` décide de `canWrite` pour le journal, mais seulement pour un appel en `mode: 'read-only'`. Il lève pour refuser l'appel ; une erreur qui n'est pas une `WorkflowError` devient `CAPABILITY`.
-- **`run(request, ctx)`** : `request` porte prompt, modèle, effort, `cwd` (dossier du run ou worktree), schema, permissions, `agentType`, libellé, phase et le signal d'arrêt du run. `ctx` porte `runId`, `callId`, le numéro de tentative, le chemin de la portée, et deux rappels :
-  - `onActivity(activity)` : `text`, `tool-call` (`id`, `tool`, `input`), `tool-result` (`id`, `ok`, `output`), `notice` (`level`, `message`, `code`) ; `parent` désigne un sous-agent. Le runtime coupe les textes au-delà de 4 000 caractères et ignore ce qui arrive après la fin de `run()`.
-  - `onUsage(usage)` : usage cumulé de la tentative. Compté tout de suite (budget, événements), puis remplacé par `AgentResult.usage`.
-- **`AgentResult`** : `status` (`ok`, `skipped`, `error`), `text`, `structured`, `usage` (`input` hors cache, `output` raisonnement compris, `cacheRead`, `cacheWrite`, `costUsd`), `error`, `model` (modèle réellement utilisé, dans le nommage du harnais), `session` (session ou transcript du harnais).
-- **Erreurs** : codes stables (`AGENT_ERROR_CODES`) : `CAPABILITY` et `STRUCTURED_OUTPUT` font lever `agent()` ; tous les autres le font rendre `null`. `USAGE_LIMIT` (limite d'usage du fournisseur, distinguée des autres, avec `resetsAt` quand le harnais le donne), `AUTH`, `BILLING`, `MODEL`, `PROVIDER`, `CONTEXT`, `CONTENT_FILTER`, `OUTPUT_LENGTH`, `MAX_TURNS`, `HARNESS` (harnais introuvable, injoignable ou hors protocole), `ABORTED`, `AGENT_ERROR`. `retryable` dit si une nouvelle tentative plus tard peut réussir. `agent.error` porte `retryable` et `resetsAt`. Un exécuteur qui lève ou rend un résultat mal formé reste une erreur terminale (`null`), pas un plantage du run.
+**Capacités.** Chaque adaptateur déclare ce qu'il fait vraiment, pas ce que le harnais permettrait en théorie.
 
-Ajouts par rapport au contrat de l'étape 1 : `plan()`, `close()`, `ctx.onActivity`, `ctx.onUsage`, `AgentResult.model` et `session`, `AgentError.retryable` et `resetsAt`, les codes d'erreur. Les tests existants n'ont pas changé ; `FakeExecutor` sait simuler l'activité, l'usage en direct, `plan()`, le modèle et la session.
+| Capacité | Sens | Claude Code | OpenCode | Codex |
+| --- | --- | --- | --- | --- |
+| `structuredOutput` | `native` : le harnais valide et relance lui-même ; `none` : le runtime valide et relance | `native` | `native` | `none` |
+| `enforceReadOnly` | le harnais garantit qu'un agent n'écrit rien | `false` | `false` | `false` |
+| `toolLists` | le harnais applique les listes `allow` et `deny` | `true` | `true` | `false` |
+| `streamingUsage` | l'usage arrive pendant l'agent (`ctx.onUsage`) | `true` | `true` | `true` |
+| `cancel` | un agent en cours s'arrête quand le signal du run est levé | `true` | `true` | `true` |
+| `mcp`, `skills` | le runtime peut donner à un agent des serveurs MCP ou des skills de son choix | `false` | `false` | `false` |
+| `agentType` | le harnais résout `agentType` | `true` | `true` | `false` |
 
-Pas dans le contrat, malgré la proposition de Q4 : les serveurs MCP et les skills demandés par le script (aucune option de `agent()` ne les porte encore), et le budget par agent (Q11, Q12). Q4 proposait aussi de refuser au chargement un script qui demande ce qu'un harnais ne sait pas faire ; les options d'un appel sont des valeurs calculées pendant le run, donc la vérification se fait à chaque appel, avant le journal et avant tout lancement.
+`enforceReadOnly` vaut `false` pour les trois : chaque adaptateur restreint les outils du modèle en lecture seule, mais les hooks (Claude Code, Codex), les plugins (OpenCode) et les serveurs MCP configurés (Codex) tournent hors de ces règles. Un agent en `mode: 'read-only'` reçoit donc les restrictions, un `permission.gap` de type `read-only`, et compte comme écrivain pour le journal (D15). `mcp` et `skills` valent `false` parce qu'aucune option de `agent()` ne les porte encore ; les harnais chargent ceux de l'utilisateur.
+
+**Vérification avant le lancement (D5, D6).** Dans cet ordre, toujours avant le journal et avant tout lancement :
+
+1. exécuteur absent (`NO_EXECUTOR`) ou inconnu (`UNKNOWN_EXECUTOR`) ; exécuteur désactivé ou modèle hors de la liste D5 (`NOT_AUTHORIZED`) ;
+2. `agentType` sur un exécuteur sans la capacité : exception `CAPABILITY` ;
+3. schema invalide : exception ;
+4. `plan(input)` : l'exécuteur traduit les permissions et peut refuser l'appel en levant (modèle qui n'est pas `fournisseur/modèle` pour OpenCode, appel sans modèle explicite sous une liste D5 pour Codex...) ; une erreur qui n'est pas une `WorkflowError` devient `CAPABILITY`. Sans `plan()`, les trous et `readOnly` se déduisent des capacités (`permissionGaps`, `canWrite`).
+
+`plan()` reçoit les permissions, le modèle effectif, la liste D5 (`allowedModels`), l'effort, l'`agentType` et le schema. Il rend `{ gaps, readOnly }`. Chaque trou devient un événement `permission.gap` (avec `tools` s'il concerne certains outils), émis avant `agent.start`. `readOnly` décide de `canWrite` pour le journal, et seulement pour un appel en `mode: 'read-only'`.
+
+**`run(request, ctx)`.** Une tentative d'un agent.
+
+- `request` : `prompt` ; `model` ; `allowedModels`, la liste D5 explicite, que l'adaptateur fait appliquer par le harnais quand il le peut (`settings.availableModels` pour Claude Code ; délégation `task` refusée pour OpenCode ; modèle du thread vérifié avant le tour pour Codex) ; `budget`, le plafond du run s'il y en a un (Codex désactive alors la délégation, dont l'usage lui échappe) ; `effort` ; `cwd` (dossier du run ou worktree) ; `schema`, absent quand le runtime retombe sur la validation locale ; `permissions` ; `agentType` ; `label` ; `phase` ; `signal`, le signal d'arrêt du run.
+- `ctx` : `runId`, `callId`, `attempt` (1, puis 2, 3... quand le runtime relance pour un schema non respecté), `path` (chemin de la portée), et deux rappels ignorés une fois `run()` terminé :
+  - `onActivity(activity)` : `text`, `tool-call` (`id`, `tool`, `input`), `tool-result` (`id`, `tool`, `ok`, `output`), `notice` (`level`, `message`, `code`). `parent` désigne un sous-agent. Le runtime coupe les textes au-delà de 4 000 caractères et en fait des événements `agent.activity`, non journalisés.
+  - `onUsage(usage)` : usage cumulé de la tentative. Compté tout de suite dans l'usage de l'agent, du run et dans `budget.spent()`, puis remplacé par `AgentResult.usage`.
+
+**`AgentResult`.**
+
+- `status` : `ok`, `skipped` ou `error`.
+- `text`, et `structured` pour une sortie structurée native, toujours revalidée par ajv.
+- `usage` : `input` hors cache, `output` raisonnement compris (c'est ce que compte le budget), `cacheRead`, `cacheWrite`, `costUsd` quand le harnais le donne.
+- `model` : le modèle réellement utilisé, dans le nommage du harnais.
+- `observedModels` : les modèles vus dans l'usage du harnais, sous-agents compris. Avec une liste D5, le runtime les compare à la liste (avec `matchesModel`, qui accepte par exemple `claude-haiku-5-5` pour l'alias `haiku`) ; un modèle hors liste fait lever l'appel (`NOT_AUTHORIZED`) : le résultat n'est ni rendu au script ni réutilisable à la reprise.
+- `session` : session ou transcript du harnais, gardé dans le journal.
+- `error` : `message`, `code`, `retryable` (une nouvelle tentative plus tard peut réussir), `resetsAt` (fin d'une limite d'usage, en ms depuis l'epoch).
+
+**Codes d'erreur** (`AGENT_ERROR_CODES`). Leur effet dans le script :
+
+| Code | Sens | Effet |
+| --- | --- | --- |
+| `CAPABILITY` | l'exécuteur ne peut pas honorer la demande (agent inconnu...) | exception |
+| `STRUCTURED_OUTPUT` | pas de sortie conforme au schema après les relances du harnais | exception |
+| `STOP_UNCONFIRMED` | le harnais ne confirme pas qu'un appel en vol s'est arrêté | exception, le run échoue ; le worktree est gardé |
+| `OUTPUT_SCHEMA_REJECTED` | un format natif optionnel a été refusé avant l'inférence | nouvelle tentative avec la consigne JSON seule et la validation locale |
+| `USAGE_LIMIT` | limite d'usage ou de débit du fournisseur, distinguée des autres erreurs | `null`, `retryable: true`, `resetsAt` si le harnais le donne |
+| `AUTH`, `BILLING`, `MODEL`, `PROVIDER`, `CONTEXT`, `CONTENT_FILTER`, `OUTPUT_LENGTH`, `MAX_TURNS`, `HARNESS`, `ABORTED`, `AGENT_ERROR` | identifiants refusés, facturation, modèle inconnu, panne du fournisseur, contexte dépassé, filtre de contenu, limite de sortie, limite de tours, harnais introuvable ou hors protocole, arrêt, autre | `null` |
+
+`agent.error` porte `retryable` et `resetsAt`. Un exécuteur qui lève ou rend un résultat mal formé produit une erreur terminale (`null`), pas un plantage du run.
+
+**Ajouts par rapport au contrat de l'étape 1** : `plan()`, `matchesModel()`, `close()`, `ctx.onActivity`, `ctx.onUsage`, `AgentRequest.allowedModels` et `budget`, `AgentResult.model`, `observedModels` et `session`, `AgentError.retryable` et `resetsAt`, les codes d'erreur. Tous les champs ajoutés sont optionnels : les tests de l'étape 1 n'ont pas changé, et `FakeExecutor` sait simuler l'activité, l'usage en direct, `plan()`, le modèle et la session. `tests/runtime/executor-contract.test.ts` vérifie le contrat côté runtime ; `tests/executor/` vérifie chaque adaptateur sur un SDK ou un protocole simulé.
+
+**Pas dans le contrat**, malgré la proposition de Q4 : les serveurs MCP et les skills demandés par le script (aucune option de `agent()` ne les porte encore), et le budget par agent (Q11, Q12). Q4 proposait aussi de refuser au chargement un script qui demande ce qu'un harnais ne sait pas faire. Les options d'un appel sont des valeurs calculées pendant le run, donc la vérification se fait à chaque appel, avant le journal et avant tout lancement.
 
 ### Vocabulaire des outils (D6)
 
-`dw.permissions.tools.allow` et `deny` prennent des noms abstraits, sans casse : `read`, `grep`, `glob`, `list`, `webfetch`, `websearch`, `edit`, `write`, `bash`, `task` (sous-agents), `todo`, `skill`, `notebook` (`todowrite`, `agent` et `notebookedit` en sont des alias). Les six premiers sont les outils de lecture : un agent en lecture seule reçoit ceux-là, et seulement ceux-là, sur un harnais qui sait l'imposer. Tout autre nom est passé tel quel au harnais (outil MCP, outil propre).
+`dw.permissions.tools.allow` et `deny` prennent des noms abstraits, sans casse (une liste `allow` vide n'accorde aucun outil) : `read`, `grep`, `glob`, `list`, `webfetch`, `websearch`, `edit`, `write`, `bash`, `task` (sous-agents), `todo`, `skill`, `notebook` (`todowrite`, `agent` et `notebookedit` en sont des alias). Les six premiers sont les outils de lecture : un agent en lecture seule reçoit ceux-là, et seulement ceux-là, sur un harnais qui sait l'imposer. Tout autre nom est passé tel quel au harnais (outil MCP, outil propre).
 
 Règles communes aux deux adaptateurs :
 
@@ -155,7 +202,7 @@ Une ligne JSON par enregistrement, en ajout seulement :
 | `result` | Fin d'un appel : `seq`, `key`, `status` (`ok`, `skipped`, `error`), `value`, `usage`, `attempts`, `error`. Absente si l'appel a été interrompu par l'arrêt du run. |
 | `racy` | Une portée dont l'ordre dépend des temps de réponse. |
 | `hit`, `barrier`, `removed` | Décisions d'une reprise : appel enregistré servi depuis le journal, barrière posée (avec la raison et l'écrivain qui la pose), appel déclaré retiré. `rank` désigne l'appel parmi ceux que la génération pouvait réutiliser. |
-| `end` | Statut du run, portées dont le minutage a modifié l’ordre et marqueur `unconfirmed` si les effets d’un écrivain restent incertains. |
+| `end` | Statut du run, portées dont le minutage a modifié l’ordre, marqueur `unconfirmed` si les effets d’un écrivain restent incertains, et `contextKey`, l’empreinte du contexte à la fin du run (voir plus bas). |
 
 Écritures : les lignes sont mises en file dans l'ordre, écrites par lots (`appendFile`) puis synchronisées (`fsync`) ; une promesse d'ajout ne se résout qu'une fois la ligne sur disque. `start()` et `record()` attendent leur ligne ; les lignes de décision partent sans attendre, mais toute ligne `started` ultérieure attend qu'elles soient sur disque (même file), donc aucun agent ne part avant que les décisions qui le précèdent soient durables. Après un échec d'écriture, le journal refuse tout (pas de trou dans le fichier) et le run échoue avec `JOURNAL_IO`.
 
@@ -179,7 +226,7 @@ Le résultat en cache compte à son usage d’origine dans `budget.spent()` et `
 4. Une modification du script, des arguments ou du plan d’exécution déclenche un repli prudent au premier chevauchement avec un écrivain. Le runtime privilégie la réexécution des appels concernés tant que leur dépendance ne peut pas être démontrée. La reprise d’un plan identique conserve le cache quand les appels enregistrés restent compatibles.
 5. Si les résultats en attente dépendent d’un appel que le script ne peut plus atteindre, l’ordonnanceur le déclare retiré après la fin du tick courant. Un écrivain retiré pose aussi une barrière.
 
-Le journal conserve une empreinte de contexte (`contextKey`) liée au dossier de travail canonique, à son commit Git et aux autorisations du run. Un changement écarte l’ancien cache et enregistre le motif `context-changed`. L’empreinte du plan (`planKey`) couvre les arguments et les paramètres d’exécution. Les valeurs brutes restent hors des empreintes enregistrées. Les fichiers de travail non committés et les paramètres externes du harnais peuvent être versionnés avec `resumeContext`. Les journaux plus anciens restent lisibles et leurs entrées sans contexte vérifiable sont traitées avec prudence.
+Le journal conserve une empreinte de contexte (`contextKey`) liée au dossier de travail canonique, à son commit Git et aux autorisations du run. Elle est lue au début du run (en-tête `generation`), puis de nouveau à la fin, une fois les agents arrêtés (ligne `end`) : les agents du run peuvent eux-mêmes déplacer le commit. La reprise compare son empreinte à celle de fin de la génération précédente, ou à celle de début quand la génération n’a pas de ligne `end` (plantage) ou vient d’une version antérieure du runtime. Un commit fait par les agents du run ne compte donc pas comme un changement ; un commit fait ensuite, oui. Un changement écarte l’ancien cache et enregistre le motif `context-changed`. L’empreinte du plan (`planKey`) couvre les arguments et les paramètres d’exécution. Les valeurs brutes restent hors des empreintes enregistrées. Les fichiers de travail non committés et les paramètres externes du harnais peuvent être versionnés avec `resumeContext`. Les journaux plus anciens restent lisibles et leurs entrées sans contexte vérifiable sont traitées avec prudence.
 
 L’écriture de `end` peut marquer des effets incertains. Après ce marqueur, ou après un crash avec un écrivain lancé sans résultat enregistré, le runtime demande de contrôler l’état des changements avant de reprendre avec `acknowledgeUnconfirmed`. Après un arrêt confirmé, un ancien résultat sans enregistrement garde le motif `unfinished`. Le journal n’applique aucune compensation aux effets du script.
 
@@ -192,24 +239,25 @@ La suite `tests/journal/sim-scenarios.test.ts` compare les résultats repris à 
 - Le journal enregistre les empreintes des sous-workflows chargés depuis le disque. Une empreinte manquante ou différente entraîne une reprise prudente. Un ancien journal ne contient que l’empreinte du script parent.
 - Un appel émis mais jamais lancé (en attente de place au moment de l'arrêt) n'a pas de ligne : à la reprise il est "nouveau" et, s'il peut écrire, pose sa barrière au plus tôt. En pratique il est émis après que les résultats en cache ont été servis, donc sans effet, mais ce n'est pas garanti.
 - Un écrivain isolé dans un worktree pose une barrière comme les autres (piste du README de Q3, non simulée).
+- Après un plantage (pas de ligne `end`), l'empreinte de référence est celle du début du run : si un agent avait commité avant le plantage, la reprise écarte tout le cache.
 - Les fichiers modifiés par un run ne sont pas remis en état à la reprise (comme chez Claude Code).
 - Un script qui consulte le budget pendant des appels concurrents peut voir des mesures intermédiaires différentes, selon l’ordre d’arrivée de l’usage en direct.
 
 ## Événements
 
-`run.start`, `phase`, `agent.start`, `agent.cached`, `agent.activity`, `agent.usage`, `agent.end`, `agent.error`, `log`, `permission.gap`, `run.end`. Chaque événement porte `runId`, un numéro de séquence `seq` strictement croissant et `ts`, horodatage hôte. Un client qui lève ne change pas le run. Les événements émis après `run.end` sont ignorés. `agent.error` indique si l'erreur arrive au script comme exception (`thrown: true`) ou comme `null`, et porte `retryable` et `resetsAt` quand l'exécuteur les donne. `agent.activity` relaie l'activité normalisée d'un agent en cours (pas journalisée) ; `agent.usage` donne l'usage de l'appel jusque-là, toutes tentatives comprises. `agent.end` et `agent.error` portent `harness` (`model` réellement utilisé, `session`), aussi dans `AgentRecord.harness`. `permission.gap` porte `tools` quand le trou concerne certains outils.
+`run.start`, `phase`, `agent.start`, `agent.cached`, `agent.activity`, `agent.usage`, `agent.end`, `agent.error`, `log`, `permission.gap`, `run.end`. Chaque événement porte `runId`, `executionId` (une exécution du run : une reprise en reçoit un nouveau), un numéro de séquence `seq` strictement croissant au sein de l'exécution et `ts`, horodatage hôte. Un client qui lève ne change pas le run. Les événements émis après `run.end` sont ignorés. `agent.error` indique si l'erreur arrive au script comme exception (`thrown: true`) ou comme `null`, et porte `retryable` et `resetsAt` quand l'exécuteur les donne. `agent.activity` relaie l'activité normalisée d'un agent en cours (pas journalisée) ; `agent.usage` donne l'usage de l'appel jusque-là, toutes tentatives comprises. `agent.end` et `agent.error` portent `harness` (`model` réellement utilisé, `session`), aussi dans `AgentRecord.harness`. `permission.gap` porte `tools` quand le trou concerne certains outils.
 
 Journal : `run.start.journal` donne le fichier, la génération et, pour une reprise, la génération reprise et le nombre d'appels réutilisables. `agent.cached` porte `source` (l'appel enregistré servi) et `originalUsage` (ce qu'il avait coûté, à ne pas additionner à l'usage du run). `agent.start.rerun` donne, sur un run repris, la raison de la relance (voir plus haut).
 
 ## API et CLI
 
-`runWorkflow({ script | scriptPath, args, executors, defaultExecutor, permissionsConfig, concurrency, maxAgents, budget, journal | journalDir, resumeFrom, onEvent, signal, cwd, workflows, runId })` renvoie `{ runId, result, usage, logs, agents, racyScopes, journal? }`. Rejets : `ScriptLoadError` (script refusé, rien n'a tourné), `WorkflowError` avec `INVALID_RUN_OPTIONS`, `JOURNAL_NOT_FOUND`, `JOURNAL_LOCKED`, `JOURNAL_FORMAT` ou `JOURNAL_IO` (journal inutilisable, rien n'a tourné), `RunFailedError` (le run a démarré puis a échoué ou a été arrêté ; porte les logs, les agents, l'usage et la pile du script ; code `JOURNAL_IO` si le journal a cessé de pouvoir écrire). Le script est chargé avant l'ouverture du journal : un script refusé ne crée ni dossier ni verrou. Chaque `AgentRecord` d'un run repris porte `source` (servi) ou `rerun` (relancé).
+`runWorkflow({ script | scriptPath, args, executors, defaultExecutor, permissionsConfig, concurrency, maxAgents, budget, journal | journalDir, resumeFrom, acknowledgeUnconfirmed, resumeContext, onEvent, signal, timeoutMs, cleanupTimeoutMs, cwd, validateResult, workflows, runId })` renvoie `{ runId, executionId, result, usage, logs, agents, issues, racyScopes, journal? }`. `timeoutMs` borne la durée du script (30 minutes par défaut, puis arrêt avec `RUN_TIMEOUT`) ; `cleanupTimeoutMs` borne l'attente de l'arrêt des agents (15 s par défaut, puis `STOP_UNCONFIRMED`). `issues` liste les branches de `parallel()` et `pipeline()` qui ont échoué. Rejets : `ScriptLoadError` (script refusé, rien n'a tourné), `WorkflowError` avec `INVALID_RUN_OPTIONS`, `JOURNAL_NOT_FOUND`, `JOURNAL_LOCKED`, `JOURNAL_FORMAT` ou `JOURNAL_IO` (journal inutilisable, rien n'a tourné), `RunFailedError` (le run a démarré puis a échoué ou a été arrêté ; porte les logs, les agents, l'usage et la pile du script ; code `JOURNAL_IO` si le journal a cessé de pouvoir écrire). Le script est chargé avant l'ouverture du journal : un script refusé ne crée ni dossier ni verrou. Chaque `AgentRecord` d'un run repris porte `source` (servi) ou `rerun` (relancé).
 
-`dw run <script> [--args <json|@fichier>] [--executor <id>]... [--permissions <json|@fichier>] [--journal-dir <dossier> [--resume <runId>]]` affiche le run en JSON. `--executor` choisit les harnais (`claude-code`, `opencode`, `fake`), répétable, le premier est l'exécuteur par défaut ; sans lui, l'exécuteur factice (rien n'est dépensé). `--permissions` donne la configuration D5. Les exécuteurs sont fermés à la fin du run (serveur OpenCode arrêté). Code de sortie 0 si le run aboutit, 1 si le script est refusé, si le journal est inutilisable ou si le run échoue, 2 pour une ligne de commande invalide (dont `--resume` sans `--journal-dir`). Pas de dossier de journal par défaut.
+Le CLI `dw` est décrit dans le README (commandes, formats `human`, `json` et `ndjson`, options). Points qui touchent au runtime : `--executor` choisit les harnais (`claude-code`, `codex`, `opencode`, `fake`), répétable, le premier est l'exécuteur par défaut ; sans lui, l'exécuteur factice (rien n'est dépensé). `--permissions` donne la configuration D5. Les exécuteurs sont fermés à la fin du run (serveur OpenCode arrêté), y compris après `SIGINT` ou `SIGTERM`. `dw resume` et, en format humain, `dw run` journalisent dans `.dw/runs` par défaut ; `dw run` en JSON ou NDJSON ne journalise qu'avec `--journal-dir`. Code de sortie 0 si le run aboutit, 1 si le script est refusé, si le journal est inutilisable ou si le run échoue, 2 pour une ligne de commande invalide, 130 ou 143 après `SIGINT` ou `SIGTERM`.
 
 ## Dépendances
 
-Versions vérifiées avec `npm view` le 2026-12-15, épinglées exactement.
+Versions vérifiées avec `npm view` le 2026-12-15, épinglées exactement. Les deux SDK ont été revérifiés le 2026-12-16 : 0.3.348 et 1.19.6 sont toujours les versions `latest`.
 
 | Paquet | Version | Type | Raison |
 | --- | --- | --- | --- |
@@ -227,7 +275,8 @@ Aucune autre dépendance : l'analyse de l'AST, le sémaphore, les worktrees (`gi
 ## Choix faits et pourquoi
 
 - **Capacité `agentType`** ajoutée au contrat des exécuteurs, pour refuser un `agentType` avant le lancement. Un exécuteur qui découvre à l'exécution qu'il ne peut pas honorer la demande renvoie une erreur de code `CAPABILITY`, qui devient une exception (Claude Code lève pour un type inconnu) et non `null`.
-- **Erreurs avant le journal** (options, autorisation, capacité, schema, plafonds) : exception dans le script, pas d'événement d'agent, pas d'entrée dans `agents`, pas de place dans le compteur.
+- **Erreurs avant le journal** (options, autorisation, capacité, schema, plafond d'agents) : exception dans le script, pas d'événement d'agent, pas d'entrée dans `agents`, pas de place dans le compteur. Le refus pour budget arrive après le journal, quand l'appel obtient sa place : l'appel compte alors dans le compteur et figure dans `agents` avec une erreur.
+- **Liste `allow` vide** (`dw.permissions.tools.allow: []`) : aucun outil accordé, jamais tous. Sur un harnais sans listes d'outils, elle produit un `permission.gap`.
 - **Corps en mode strict** : le script est analysé comme un module ES, qui est strict.
 - **`meta`** : `export const` exigé, une seule déclaration ; les autres exports sont refusés (le corps tourne dans une fonction) ; `meta` peut se trouver n'importe où au niveau racine ; les champs inconnus sont gardés.
 - **Contrôles statiques sur tous les scripts**, pas seulement les scripts passés en ligne.
@@ -249,8 +298,11 @@ Aucune autre dépendance : l'analyse de l'AST, le sémaphore, les worktrees (`gi
 - `stallMs` est accepté et ignoré ; aucune détection de blocage. Pas de saut d'agent par l'utilisateur. `recordFailure`, cité par `internals.md`, n'existe pas.
 - `isolation` n'accepte que `'worktree'` : `'remote'` lève comme chez Claude Code, toute autre valeur lève aussi. Pas de note ajoutée au prompt d'un agent en worktree.
 - Les lignes de log d'un budget dépassé utilisent une virgule (`parallel: 2 slots dropped, token budget exceeded`) ; `pipeline()` écrit la même ligne de synthèse.
+- Le budget n'est vérifié qu'au lancement de chaque agent. `parallel()` et `pipeline()` ne le vérifient pas à l'entrée, alors que Claude Code (`internals.md`, 2.1.187) rejette alors tout l'appel : après dépassement, ils rendent ici des `null` avec la ligne de synthèse. Un `agent()` refusé pour le budget lève comme chez Claude Code, mais compte dans le compteur d'agents. Raison : un résultat en cache reste servi après le seuil.
+- Durée d'un run bornée à 30 minutes par défaut (`timeoutMs`, `--timeout-ms`), puis arrêt avec `RUN_TIMEOUT`. Les sources de Claude Code ne décrivent pas de limite de durée d'un run.
+- Les mots-clés inconnus d'un schema sont refusés (`strictSchema` d'Ajv, son réglage par défaut) pour attraper les fautes de frappe (`mininum`) : un schema qui porte une extension comme `nullable` lève ici. Le réglage d'Ajv de Claude Code n'est pas vérifié.
 - Le contrôle statique refuse aussi `Date()` avec argument et tout accès à `Date.now` ou `Math.random`, même non appelé ou masqué par une variable locale.
-- `Intl.DateTimeFormat#format()` sans date et `Temporal.Now` lèvent (comportement de Claude Code non vérifié).
+- `Intl.DateTimeFormat#format()` sans date, `Temporal.Now`, `Atomics.wait()` et `Atomics.waitAsync()` lèvent (comportement de Claude Code non vérifié).
 - Libellé par défaut : espaces repliés puis 60 premiers caractères.
 - Concurrence par défaut `clamp(cpus - 2, 2, 16)`, celle de `internals.md` (2.1.187) ; la description récente du tool annonce 8. La variable `CLAUDE_CODE_WORKFLOW_MAX_CONCURRENT_AGENTS` n'est pas lue.
 - La reprise applique l’identité structurelle et l’invalidation D15. Les scénarios de conformité testent la reprise à l’identique depuis le premier run. Une reprise après plusieurs générations peut encore relancer des appels dans le cas décrit dans [les limites du journal](#limites-connues).

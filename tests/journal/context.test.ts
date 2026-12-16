@@ -68,6 +68,46 @@ describe('replay context', () => {
     });
   });
 
+  it('compares a resume with the revision the previous run left, so commits made by its own agents keep the cache', async () => {
+    await withTempDir(async (dir) => {
+      const cwd = join(dir, 'repo');
+      await mkdir(cwd);
+      const git = (...args: string[]) => exec('git', args, { cwd });
+      await git('init', '-q');
+      await git('config', 'user.name', 'Test');
+      await git('config', 'user.email', 'test@example.invalid');
+      await git('config', 'commit.gpgsign', 'false');
+      const commit = async (file: string, value: string) => {
+        await writeFile(join(cwd, file), value);
+        await git('add', file);
+        await git('commit', '-qm', value);
+      };
+      await commit('value.txt', 'original');
+      // The writer commits, as coding agents often do: HEAD moves during the run.
+      const executor = new FakeExecutor({
+        respond: async (request) => {
+          if (request.prompt === 'fix and commit') await commit('fix.txt', `fix ${executor.calls.length}`);
+          return { text: await readFile(join(cwd, 'value.txt'), 'utf8') };
+        },
+      });
+      const options = {
+        cwd, executors: [executor], journalDir: join(dir, 'runs'),
+        script: script("const seen = await agent('read', { dw: { permissions: { mode: 'read-only' } } })\nreturn [seen, await agent('fix and commit')]"),
+      };
+      const first = await runWorkflow(options);
+      const resumed = await runWorkflow({ ...options, resumeFrom: first.runId });
+      expect(resumed.journal?.resumed?.discarded).toBeUndefined();
+      expect(resumed.agents.map((agent) => agent.status)).toEqual(['cached', 'cached']);
+      expect(executor.calls).toHaveLength(2);
+
+      // A change made after the run still discards the cache.
+      await commit('value.txt', 'edited by hand');
+      const edited = await runWorkflow({ ...options, resumeFrom: first.runId });
+      expect(edited.journal?.resumed?.discarded).toMatchObject({ reason: 'context-changed', entries: 2 });
+      expect(edited.result).toEqual(['edited by hand', 'edited by hand']);
+    });
+  });
+
   it('invalidates an explicit change of input or harness profile version', async () => {
     await withTempDir(async (journalDir) => {
       const executor = new FakeExecutor();

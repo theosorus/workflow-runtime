@@ -230,4 +230,11 @@ export interface JournalRunSummary {
   unconfirmed?: boolean;
   /** Child workflows that executed, with the hashes of file-backed sources. */
   childScripts?: JournalScriptDependency[];
+  /**
+   * Fingerprint of the execution context once the run is over, as `contextKey`
+   * in JournalRunInfo. Agents may move it themselves (a commit changes the Git
+   * revision): a resume compares its context with this one, the state the run
+   * left behind.
+   */
+  contextKey?: string;
 }

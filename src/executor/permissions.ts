@@ -24,7 +24,8 @@ export function permissionGaps(permissions: AgentPermissions, capabilities: Exec
     });
   }
   const tools = permissions.tools;
-  if (tools && ((tools.allow?.length ?? 0) > 0 || (tools.deny?.length ?? 0) > 0) && !capabilities.toolLists) {
+  // An empty allow list is a restriction too: it allows no tool.
+  if (tools && (tools.allow !== undefined || (tools.deny?.length ?? 0) > 0) && !capabilities.toolLists) {
     gaps.push({
       kind: 'tool-lists',
       message: 'tool allow/deny lists requested but the executor cannot apply them',

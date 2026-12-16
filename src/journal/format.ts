@@ -103,6 +103,8 @@ export interface EndLine {
   racyScopes: string[];
   unconfirmed?: boolean;
   childScripts?: JournalScriptDependency[];
+  /** Execution context the run left behind (its agents may have committed). */
+  contextKey?: string;
 }
 
 export type JournalLine = GenerationLine | RacyLine | StartedLine | ResultLine | HitLine | BarrierLine | RemovedLine | EndLine;
@@ -148,6 +150,8 @@ export interface JournalGenerationInfo {
   workflow: string;
   scriptHash: string;
   contextKey?: string;
+  /** Context when the generation ended. A resume compares its own context with it, or with contextKey without it. */
+  endContextKey?: string;
   planKey?: string;
   /** Absent when the generation has no end line (still running, or crashed). */
   status?: RunStatus;
@@ -263,7 +267,8 @@ function fold(lines: { line: JournalLine; number: number }[], expectedRunId: str
       if (line.generation !== generations.length) throw fail(`generation ${line.generation} found where ${generations.length} was expected`);
       runId ??= line.runId;
       if (line.runId !== runId) throw fail(`run id "${line.runId}" differs from "${runId}"`);
-      const contextChanged = generations.length > 0 && line.contextKey !== undefined && line.contextKey !== generations.at(-1)?.contextKey;
+      const prior = generations.at(-1);
+      const contextChanged = prior !== undefined && line.contextKey !== undefined && line.contextKey !== resumeReference(prior);
       if (contextChanged && !line.resumeOf?.discarded) throw fail('context changed without discarding its earlier results');
       if (line.resumeOf?.discarded) {
         if (!contextChanged || line.resumeOf.discarded.entries !== entries.length || line.resumeOf.entries !== 0) {
@@ -355,6 +360,7 @@ function fold(lines: { line: JournalLine; number: number }[], expectedRunId: str
         gen.info.status = line.status;
         if (line.unconfirmed !== undefined) gen.info.unconfirmed = line.unconfirmed;
         if (line.childScripts !== undefined) gen.info.childScripts = line.childScripts;
+        if (line.contextKey !== undefined) gen.info.endContextKey = line.contextKey;
         for (const path of line.racyScopes) racy.add(path);
         break;
     }
@@ -364,6 +370,14 @@ function fold(lines: { line: JournalLine; number: number }[], expectedRunId: str
     throw formatError(`the journal belongs to run "${runId}", not "${expectedRunId}"`);
   }
   return { runId, generations, entries, racyScopes: [...racy] };
+}
+
+/**
+ * Context a resume of this generation must match: the one the generation
+ * left behind when it recorded it, otherwise the one it started from.
+ */
+export function resumeReference(generation: JournalGenerationInfo): string | undefined {
+  return generation.endContextKey ?? generation.contextKey;
 }
 
 function closeGeneration(gen: GenerationState): StoredCall[] {
@@ -499,6 +513,7 @@ function validateLine(value: unknown): JournalLine {
           return { path: string(file, 'path'), hash: string(file, 'hash') };
         });
       }
+      if (o['contextKey'] !== undefined) line.contextKey = string(o, 'contextKey');
       return line;
     }
     default:

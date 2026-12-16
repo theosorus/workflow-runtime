@@ -63,7 +63,7 @@ En format humain, `dw run` enregistre le run dans `.dw/runs/<runId>/journal.json
 
 `dw resume` relance le script sous le même identifiant et applique les règles d’invalidation D15. Pour reprendre à l’identique, réutilise le dossier de travail, les arguments, le harnais et le modèle du lancement. Si tu as utilisé un journal personnalisé, repasse son chemin aux commandes de suivi. [Journal et reprise](docs/architecture.md#journal-et-reprise)
 
-La reprise compare le dossier canonique et sa révision Git. Utilise `--resume-context <id>` pour versionner un profil de harnais ou un ensemble d’entrées qui change sans nouveau commit Git. Après un arrêt non confirmé, inspecte les effets du run avant d’utiliser `--acknowledge-unconfirmed`.
+La reprise compare le dossier canonique et sa révision Git avec l’état laissé par le run précédent : un commit fait par ses agents garde le cache, un commit fait ensuite l’écarte. Utilise `--resume-context <id>` pour versionner un profil de harnais ou un ensemble d’entrées qui change sans nouveau commit Git. Après un arrêt non confirmé, inspecte les effets du run avant d’utiliser `--acknowledge-unconfirmed`.
 
 Pour consulter ou reprendre un run via l’ancienne syntaxe, tu peux aussi utiliser `dw run workflow.js --journal-dir .dw/runs --resume wf_xxxxxxxxxxxx`. En JSON ou NDJSON, indique explicitement le journal avec cette syntaxe. Pour exécuter un script en mode humain sans journal, passe `--no-journal`.
 
@@ -86,7 +86,7 @@ dw run workflow.js --executor opencode --permissions @permissions.json \
 
 Pour enregistrer un nouveau run en format machine, utilise `dw run` avec `--journal-dir <dossier>`.
 
-`--budget <jetons>` fixe le seuil de jetons de sortie au-delà duquel le runtime cesse de lancer de nouvelles tentatives. Les agents déjà en cours peuvent faire dépasser ce seuil. `--cwd` désigne le répertoire de travail des agents.
+`--budget <jetons>` fixe le seuil de jetons de sortie au-delà duquel le runtime cesse de lancer de nouvelles tentatives. Les agents déjà en cours peuvent faire dépasser ce seuil. `--cwd` désigne le répertoire de travail des agents. `--timeout-ms` borne la durée du run, 30 minutes par défaut.
 
 En NDJSON, chaque ligne porte `version: 1`. La paire `(executionId, seq)` permet d’ordonner les événements au sein d’une exécution. Une reprise conserve le `runId` et reçoit un nouvel `executionId`. La ligne finale `run.result` contient le résultat ou l’erreur, le statut du run et le code de sortie du CLI. Les diagnostics restent sur stderr.
 

@@ -3,6 +3,7 @@ import { FakeExecutor } from '../../src/executor/fake.js';
 import { translateClaudePermissions } from '../../src/executor/claude-code.js';
 import { translateOpenCodePermissions } from '../../src/executor/opencode.js';
 import { resolveTool } from '../../src/executor/tools.js';
+import type { AgentPermissions } from '../../src/executor/types.js';
 import { eventsOf, run } from '../helpers.js';
 
 describe('permission gaps (D6)', () => {
@@ -14,6 +15,19 @@ describe('permission gaps (D6)', () => {
     expect(translateClaudePermissions(permissions).tools).toEqual(allow);
     expect(translateOpenCodePermissions(permissions).grant).toEqual(allow);
   });
+  it('reads an empty allow list as "no tool", never as "every tool"', async () => {
+    const permissions: AgentPermissions = { mode: 'write', tools: { allow: [] } };
+    const claude = translateClaudePermissions(permissions);
+    expect(claude.tools).toEqual([]);
+    expect(claude.strictMcpConfig).toBe(true);
+    const opencode = translateOpenCodePermissions(permissions);
+    expect(opencode).toMatchObject({ restrictive: true, grant: [] });
+    // An executor that cannot apply tool lists says so.
+    const executor = new FakeExecutor({ capabilities: { toolLists: false } });
+    const result = await run("return await agent('think', { dw: { permissions: { tools: { allow: [] } } } })", { executor });
+    expect(eventsOf(result.events, 'permission.gap').map((gap) => gap.gap)).toEqual(['tool-lists']);
+  });
+
   it('signals read-only on an executor that cannot enforce it, runs the agent, and counts it as a writer', async () => {
     const executor = new FakeExecutor({ capabilities: { enforceReadOnly: false } });
     const result = await run("return await agent('look', { dw: { permissions: { mode: 'read-only' } } })", { executor });

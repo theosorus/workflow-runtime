@@ -137,7 +137,9 @@ export async function runWorkflow(options: RunWorkflowOptions): Promise<RunResul
   const timeoutMs = resolveTimeout(options.timeoutMs, DEFAULT_RUN_TIMEOUT_MS, 'timeoutMs');
   const cleanupTimeoutMs = resolveTimeout(options.cleanupTimeoutMs, DEFAULT_CLEANUP_TIMEOUT_MS, 'cleanupTimeoutMs');
   const script = await loadFromOptions(options);
-  const contextKey = await resolveJournalContext(settings, options.resumeContext);
+  const context = await resolveJournalContext(settings, options.resumeContext);
+  const contextKey = context?.key;
+  if (context?.revision !== undefined) settings.worktreeRevision = context.revision;
   const args = toHostArgs(options.args);
   const planKey = contextKey === undefined ? undefined : fingerprintPlan(settings, args);
   const run = new RunContext(settings);
@@ -201,6 +203,8 @@ export async function runWorkflow(options: RunWorkflowOptions): Promise<RunResul
     );
   }
   if (run.unconfirmedStop) outcome = { status: 'failed', cause: run.unconfirmedStop };
+  // Agents may have moved the context (a commit): the next resume compares with this state.
+  const endContextKey = contextKey === undefined ? undefined : (await resolveJournalContext(settings, options.resumeContext))?.key;
   try {
     await run.journal.end({
       runId: run.runId,
@@ -208,6 +212,7 @@ export async function runWorkflow(options: RunWorkflowOptions): Promise<RunResul
       racyScopes: [...run.racyScopes],
       ...(run.unconfirmedEffects ? { unconfirmed: true } : {}),
       ...(run.childScripts === undefined ? {} : { childScripts: [...run.childScripts.values()] }),
+      ...(endContextKey === undefined ? {} : { contextKey: endContextKey }),
     });
   } catch (error) {
     if (outcome.status === 'completed') outcome = { status: 'failed', cause: error };
@@ -276,17 +281,22 @@ function resolveSettings(options: RunWorkflowOptions): RunSettings {
   };
 }
 
-async function resolveJournalContext(settings: RunSettings, profile: string | undefined): Promise<string | undefined> {
+/**
+ * Fingerprint of the execution context of a journaled run: canonical working
+ * directory, its Git revision, the caller's resumeContext and the D5
+ * configuration. Read when the run starts, and again when it ends.
+ */
+async function resolveJournalContext(settings: RunSettings, profile: string | undefined): Promise<{ key: string; revision?: string } | undefined> {
   if (profile !== undefined && (typeof profile !== 'string' || profile.length === 0)) {
     throw new WorkflowError('INVALID_RUN_OPTIONS', 'resumeContext must be a non-empty string');
   }
   if (!(settings.journal instanceof FileJournal)) return undefined;
   const cwd = await realpath(settings.cwd).catch(() => settings.cwd);
   const revision = await gitHead(cwd);
-  if (revision !== undefined) settings.worktreeRevision = revision;
-  return sha256(canonicalJson({
+  const key = sha256(canonicalJson({
     cwd, revision, profile, permissionsConfig: settings.permissionsConfig,
   }));
+  return revision === undefined ? { key } : { key, revision };
 }
 
 function fingerprintPlan(settings: RunSettings, args: unknown): string | undefined {

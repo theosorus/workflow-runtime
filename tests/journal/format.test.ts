@@ -137,6 +137,16 @@ describe('parseJournal', () => {
     const resume = { ...header(1, { generation: 0, entries: 1 }), contextKey: 'workspace-b' };
     expect(() => parseJournal(jsonl(prior, started(0, 'old'), result(0, 'old'), resume))).toThrow(/context changed/);
   });
+
+  it('compares a resume with the context recorded at the end of the previous generation', () => {
+    const prior = { ...header(0), contextKey: 'before-commit' };
+    const ended = { type: 'end', status: 'completed', racyScopes: [], contextKey: 'after-commit' };
+    const resume = (contextKey: string) => ({ ...header(1, { generation: 0, entries: 1 }), contextKey });
+    const state = parseJournal(jsonl(prior, started(0, 'old'), result(0, 'old'), ended, resume('after-commit')));
+    expect(state.generations[0]).toMatchObject({ contextKey: 'before-commit', endContextKey: 'after-commit' });
+    expect(state.entries.map((entry) => entry.key)).toEqual(['old']);
+    expect(() => parseJournal(jsonl(prior, started(0, 'old'), result(0, 'old'), ended, resume('before-commit')))).toThrow(/context changed/);
+  });
 });
 
 /** A FileHandle stand-in that records writes and syncs, and can fail. */

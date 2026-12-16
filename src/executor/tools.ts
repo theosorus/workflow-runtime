@@ -50,10 +50,12 @@ export function isReadOnlyTool(tool: AbstractTool): boolean {
   return READ_ONLY_TOOLS.includes(tool);
 }
 
-/** Non-empty allow list, or undefined when the call does not restrict tools. */
+/**
+ * The allow list, or undefined when the call does not restrict tools. An
+ * empty list restricts to no tool at all (D6: never widened in silence).
+ */
 export function allowList(tools: { allow?: string[] } | undefined): string[] | undefined {
-  const allow = tools?.allow;
-  return allow !== undefined && allow.length > 0 ? allow : undefined;
+  return tools?.allow;
 }
 
 export function denyList(tools: { deny?: string[] } | undefined): string[] {

@@ -6,8 +6,9 @@
  * It returns an installer. The host calls it once with the bridge (host
  * functions), the args and the budget total. The installer:
  *  - captures the intrinsics it needs before the script can patch them;
- *  - replaces Date, Math.random, Intl.DateTimeFormat#format and Temporal.Now
- *    with deterministic versions (the real Date stays unreachable);
+ *  - replaces Date, Math.random, Intl.DateTimeFormat#format, Temporal.Now,
+ *    Atomics.wait and Atomics.waitAsync with deterministic versions (the
+ *    real Date stays unreachable);
  *  - defines the globals agent, parallel, pipeline, workflow, phase, log,
  *    args, budget and console as functions and objects of this context;
  *  - returns the invoke and settle helpers the host uses to call script
@@ -248,6 +249,21 @@ export const BOOTSTRAP_SOURCE = String.raw`(function installWorkflowGlobals(brid
         if (date === undefined) throw clockError("Intl.DateTimeFormat#formatToParts() without a date");
         return ReflectApply(formatToParts, this, [date]);
       });
+    }
+  }
+  // A wait with a timeout is a timer, the one left among the intrinsics: a
+  // script could race an agent against the clock. Atomics.wait would also
+  // block the host event loop. No other thread can notify a script anyway.
+  const atomics = G.Atomics;
+  if (atomics) {
+    const waits = ["wait", "waitAsync"];
+    for (let i = 0; i < waits.length; i++) {
+      const name = waits[i];
+      if (typeof atomics[name] === "function") {
+        defineHidden(atomics, name, function () {
+          throw new ErrorCtor("Atomics." + name + "() is not available in workflow scripts: its timeout is a timer and would make the run depend on time. Sequence the work with await instead.");
+        });
+      }
     }
   }
   const temporal = G.Temporal;

@@ -49,6 +49,23 @@ describe('runtime determinism shims', () => {
     expect(result.result).toEqual({ sameInstance: true, sameProto: true, protoCtor: true, constructed: 'blocked' });
   });
 
+  // A wait with a timeout is a timer: a script could race an agent against
+  // the clock and make different calls on a rerun. Atomics.wait would also
+  // block the host event loop, where the run timeout lives.
+  it.each([
+    ['Atomics.waitAsync() with a timeout', 'Atomics.waitAsync(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10)'],
+    ['Atomics.waitAsync() without a timeout', 'Atomics.waitAsync(new Int32Array(new SharedArrayBuffer(4)), 0, 0)'],
+    ['Atomics.wait()', 'Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10)'],
+  ])('%s throws', async (_what, expression) => {
+    const text = await outcome(expression);
+    expect(text).toMatch(/^threw:/);
+    expect(text).toContain('not available in workflow scripts');
+  });
+
+  it('keeps the other Atomics operations', async () => {
+    expect(await outcome('(() => { const a = new Int32Array(new SharedArrayBuffer(4)); Atomics.add(a, 0, 2); return Atomics.load(a, 0) + Atomics.notify(a, 0, 1) })()')).toBe('ok:2');
+  });
+
   it('tells the author to pass time through args', async () => {
     const text = await outcome('D.now()');
     expect(text).toContain('args');
