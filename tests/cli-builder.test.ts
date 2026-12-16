@@ -41,11 +41,26 @@ describe('dw builder', () => {
         { role: 'user', content: 'Pour les nouveaux contributeurs.' }];
       const proposal = await callBuilder({ ...request, messages });
       expect(proposal).toMatchObject({ code: 0, reply: { script: expect.stringContaining('nouveaux contributeurs') } });
+      expect(proposal.reply.script).toContain('Préparer une checklist.');
+      expect(proposal.reply.script).not.toContain(clarification.message);
 
       const revision = { ...request, script: proposal.reply.script, messages: [...messages,
         { role: 'assistant', content: proposal.reply.message }, { role: 'user', content: 'Ajoute un rappel sur les tests.' }] };
-      expect(await callBuilder(revision)).toMatchObject({ code: 0, reply: { script: expect.stringContaining('rappel sur les tests') } });
+      const revised = await callBuilder(revision);
+      expect(revised).toMatchObject({ code: 0, reply: { script: expect.stringContaining('rappel sur les tests') } });
+      expect(revised.reply.script.match(/Préparer une checklist/g)).toHaveLength(1);
     });
+  });
+
+  it('associe la demande de modification et le choix cliqué dans une simulation sur un script existant', async () => {
+    const { reply } = await callBuilder(request);
+    const messages = [...request.messages, { role: 'assistant', content: reply.message + '\n\n' + reply.questions[0].prompt },
+      { role: 'user', content: reply.questions[0].prompt + '\n' + reply.questions[0].choices[0] }];
+    const revision = { ...request, messages, script: META };
+    const result = await callBuilder(revision);
+    expect(result.reply.script).toContain('Préparer une checklist.');
+    expect(result.reply.script).toContain(reply.questions[0].choices[0]);
+    expect(result.reply.script).not.toContain(reply.message);
   });
 
   it('refuse une sélection incompatible avec les modèles autorisés avant de lancer le harnais', async () => {

@@ -133,18 +133,22 @@ export function createSimulatedBuilder(request: BuilderRequest): FakeExecutor {
         }],
       } };
     }
-    const lastMessage = JSON.stringify(request.messages.at(-1)?.content ?? '');
+    // In simulation only the first turn can be a clarification. Keep the
+    // original task with its answer, without repeating it in later revisions.
+    const firstAnswer = request.clarify && request.messages.length === 3;
+    const turns = !request.script?.trim() || firstAnswer ? request.messages : request.messages.slice(-1);
+    const task = JSON.stringify(turns.filter(({ role }) => role === 'user').map(({ content }) => content).join('\n\n'));
     if (request.script?.trim()) {
       return { structured: {
-        message: 'En simulation, j’ai ajouté la dernière demande en commentaire. Choisis un harnais réel pour réviser la logique.',
-        script: `${request.script.trimEnd()}\n\n// Demande de révision simulée : ${lastMessage.replace(/[\u2028\u2029]/g, ' ')}\n`,
+        message: 'La simulation ajoute ta demande en commentaire. Choisis un modèle connecté pour modifier la logique du script.',
+        script: `${request.script.trimEnd()}\n\n// Demande de révision simulée : ${task.replace(/[\u2028\u2029]/g, ' ')}\n`,
         questions: [],
       } };
     }
     return { structured: {
       message: 'Voici un script de démonstration qui transmet la demande à un agent.',
       script: `export const meta = { name: "workflow-simulé", description: "Exemple créé par le builder simulé" };\n`
-        + `return await agent(${lastMessage}, { label: "Traiter la demande" });\n`,
+        + `return await agent(${task}, { label: "Traiter la demande" });\n`,
       questions: [],
     } };
   } });
