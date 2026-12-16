@@ -17,7 +17,9 @@ npm run improve:runtime -- --focus studio \
   --executor opencode --model opencode/big-pickle --budget 8000 --replay
 ```
 
-Les périmètres sont `studio`, `journal`, `harnais` et `boucle`. Le budget porte sur les jetons de sortie. `--timeout-ms` borne le run. Utilise `--output` pour choisir le dossier des rapports ou `--rerun` pour relancer ponctuellement une révision déjà traitée.
+Les périmètres sont `studio`, `journal`, `harnais` et `boucle`. `--file src/cli/studio/index.ts --line 130` cible une fenêtre autour d’une ligne. `--timeout-ms` borne le run. Utilise `--output` pour choisir le dossier des rapports ou `--rerun` pour relancer ponctuellement une révision déjà traitée.
+
+Le superviseur demande l’arrêt des agents actifs dès que le flux d’événements indique que le seuil de jetons de sortie est atteint. Le harnais peut signaler les jetons par lots ou continuer brièvement pendant l’arrêt. Le rapport garde l’usage final et le point où l’arrêt a été demandé.
 
 ## Suivre les révisions
 
@@ -42,4 +44,4 @@ Sous `.dw/improvement`, chaque cycle contient `report.json`, ses contrôles, l�
 node dist/cli.js inspect <runId> --journal-dir <dossier-du-cycle>/runs --results
 ```
 
-Le superviseur fournit un jeu borné d’extraits de la révision. Il privilégie les fichiers modifiés du périmètre, puis les fichiers signalés lors du cycle précédent. Le journal affiche les extraits transmis et l’activité observée pendant les attentes. Le rapport vérifie également l’intégrité des fichiers suivis après le run et la reprise. Les rapports et journaux peuvent contenir des extraits du code.
+Le superviseur fournit un jeu borné d’extraits de la révision. Il privilégie les fichiers modifiés du périmètre, puis les fichiers signalés lors du cycle précédent. Le dossier de travail des agents contient ces extraits aux chemins et numéros de ligne d’origine. Le journal affiche les extraits transmis et l’activité observée pendant les attentes. Le rapport vérifie également l’intégrité de la copie et des extraits après le run et la reprise. Les rapports et journaux peuvent contenir des extraits du code.

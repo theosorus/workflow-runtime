@@ -78,6 +78,7 @@ interface Report {
   rejectedFindings: number;
   run?: RunSummary;
   replay?: RunSummary & { matches: boolean };
+  budgetStop?: { threshold: number; observed: number };
   candidate?: { status: 'prepared' | 'observe' | 'rejected'; explanation: string; file?: string; patch?: string; check?: string };
   snapshotUnchanged?: boolean;
   error?: string;
@@ -86,6 +87,7 @@ interface Report {
 const usage = `Usage: npm run improve:runtime -- [--focus studio|journal|harnais|boucle]
   [--executor fake|opencode|claude-code|codex --model IDENTIFIANT]
   [--watch [--interval-ms NUMERO] [--cycles NUMERO]] [--replay]
+  [--file CHEMIN [--line NUMERO]]
   [--budget JETONS] [--timeout-ms MS] [--output DOSSIER] [--rerun]
 
 Le cycle audite le dernier commit, lance les contrôles et prépare un diff à relire.
@@ -97,6 +99,7 @@ function parseOptions(argv: string[]) {
     focus: { type: 'string' }, executor: { type: 'string' }, model: { type: 'string' },
     budget: { type: 'string' }, output: { type: 'string' }, watch: { type: 'boolean' },
     cycles: { type: 'string' }, 'interval-ms': { type: 'string' }, replay: { type: 'boolean' },
+    file: { type: 'string' }, line: { type: 'string' },
     'timeout-ms': { type: 'string' }, rerun: { type: 'boolean' }, help: { type: 'boolean', short: 'h' },
   } });
   const focus = values.focus ?? 'studio';
@@ -111,9 +114,11 @@ function parseOptions(argv: string[]) {
     throw new Error('--cycles et --interval-ms nécessitent --watch.');
   }
   if (values.watch && values.rerun) throw new Error('--rerun est réservé à une relance ponctuelle.');
+  if (values.line !== undefined && !values.file) throw new Error('--line nécessite --file.');
   const root = fileURLToPath(new URL('../', import.meta.url));
   return {
     root, focus: focus as Focus, executor: executor as Executor, model,
+    file: values.file, line: positiveInteger(values.line, 1, '--line'),
     output: resolve(root, values.output ?? '.dw/improvement'),
     budget: positiveInteger(values.budget, 8000, '--budget'),
     timeout: positiveInteger(values['timeout-ms'], 240_000, '--timeout-ms', 2_147_453_647),
@@ -289,7 +294,18 @@ async function recoverReviews(snapshot: string, artifacts: string, runId: string
       ? [{ lane: label, findings: value.findings }] : []);
 }
 
-async function collectEvidence(scope: SourceScope, candidates: readonly string[]): Promise<Excerpt[]> {
+async function collectEvidence(scope: SourceScope, candidates: readonly string[], file?: string, line = 1): Promise<Excerpt[]> {
+  if (file !== undefined) {
+    const source = await localSource(scope, file);
+    if (source === undefined || !/\.(?:ts|js)$/.test(file)) throw new Error(`Fichier hors du périmètre suivi ${file}.`);
+    const lines = source.split('\n');
+    if (line > lines.length) throw new Error(`Ligne ${line} absente du fichier ${file}.`);
+    const first = Math.max(0, line - 20);
+    const selected = lines.slice(first, line + 20);
+    const code = selected.join('\n');
+    if (code.length > 6500) throw new Error('La fenêtre ciblée dépasse 6 500 caractères.');
+    return [{ file, firstLine: first + 1, lastLine: first + selected.length, code }];
+  }
   const excerpts: Excerpt[] = [];
   let remaining = 12_000;
   for (const file of new Set(candidates)) {
@@ -341,12 +357,13 @@ async function preparePatch(scope: SourceScope, suggestion: Recommendation, scra
   return { status: 'prepared', explanation: reason, file, patch: 'candidate.patch', check };
 }
 
-function observeRun() {
+function observeRun(onUsage: (output: number) => void) {
   let final: FinalRecord | undefined;
   let lastEvent = Date.now();
   let peak = 0;
   const active = new Map<string, string>();
   const usage = new Map<string, number>();
+  let spent = 0;
   return {
     line(line: string) {
       const event = JSON.parse(line) as {
@@ -360,17 +377,20 @@ function observeRun() {
         peak = Math.max(peak, active.size);
         log(`  → ${event.call.label}`);
       }
-      if (event.call && event.usage) usage.set(event.call.callId, event.usage.output);
       if ((event.type === 'agent.end' || event.type === 'agent.error') && event.call) {
         active.delete(event.call.callId);
         log(`  ${event.type === 'agent.end' ? '✓' : '×'} ${event.call.label}`);
+      }
+      if (event.call && event.usage) {
+        spent += event.usage.output - (usage.get(event.call.callId) ?? 0);
+        usage.set(event.call.callId, event.usage.output);
+        if (active.size) onUsage(spent);
       }
       if (event.type === 'agent.cached') log(`  ↺ ${event.call?.label}`);
       if (event.type === 'run.result') final = event as FinalRecord;
     },
     heartbeat() {
       if (final) return;
-      const spent = [...usage.values()].reduce((total, tokens) => total + tokens, 0);
       log(`En cours · ${active.size} agent(s) actif(s) · ${spent} jetons de sortie observés · dernier événement il y a ${Math.floor((Date.now() - lastEvent) / 1000)} s`);
     },
     finish() { return { final, peak }; },
@@ -422,19 +442,37 @@ async function cycle(options: Options, revision: string, artifacts: string, stat
     const sourceScope = { root: snapshot, tracked: new Set(tracked), allowed };
     const changed = (await git(options.root, 'diff-tree', '--no-commit-id', '--name-only', '-r', '-z', revision)).split('\0').filter(Boolean);
     const prior = previous?.findings.slice(0, 4) ?? [];
-    const excerpts = await collectEvidence(sourceScope, [...changed, ...prior.map(({ file }) => file), ...defaultEvidence[options.focus]]);
+    const excerpts = await collectEvidence(sourceScope, [...changed, ...prior.map(({ file }) => file), ...defaultEvidence[options.focus]],
+      options.file, options.line);
+    if (!excerpts.length) throw new Error('Aucun extrait de code disponible dans ce périmètre.');
+    const reviewDir = join(dirname(snapshot), 'review');
+    const reviewPaths = excerpts.map(({ file }) => file);
+    for (const { file, firstLine, code } of excerpts) {
+      const path = join(reviewDir, file);
+      await mkdir(dirname(path), { recursive: true });
+      await writeFile(path, '\n'.repeat(firstLine - 1) + code + '\n');
+    }
+    const reviewStart = await fingerprint(reviewDir, reviewPaths);
+    const unchanged = async () => start === await fingerprint(snapshot, tracked) && reviewStart === await fingerprint(reviewDir, reviewPaths);
     const checks = report.checks.map(({ label, code }) => ({ label, code }));
-    await writeFile(inputs, JSON.stringify({ focus: options.focus, revision, paths: allowed, checks, previous: prior, excerpts }, null, 2) + '\n', { mode: 0o600 });
-    log(`Extraits soumis · ${excerpts.map(({ file, lastLine }) => `${file}:1–${lastLine}`).join(' · ')}`);
-    const base = ['dist/cli.js', 'run', workflow, '--executor', options.executor, '--args', `@${inputs}`,
+    await writeFile(inputs, JSON.stringify({ focus: options.focus, revision, paths: reviewPaths, checks, previous: prior, excerpts }, null, 2) + '\n', { mode: 0o600 });
+    log(`Extraits soumis · ${excerpts.map(({ file, firstLine, lastLine }) => `${file}:${firstLine}–${lastLine}`).join(' · ')}`);
+    const base = ['dist/cli.js', 'run', workflow, '--executor', options.executor, '--args', `@${inputs}`, '--cwd', reviewDir,
       '--journal-dir', join(artifacts, 'runs'), '--budget', String(options.budget), '--concurrency', '2',
       '--timeout-ms', String(options.timeout), '--events', '--fail-on-agent-error'];
     if (options.model) base.push('--model', options.model);
     const run = async (label: string, args: string[]) => {
-      const observer = observeRun();
+      const cutoff = new AbortController();
+      const observer = observeRun((observed) => {
+        if (observed < options.budget || cutoff.signal.aborted || signal.aborted) return;
+        report.budgetStop = { threshold: options.budget, observed };
+        log(`Seuil observé · ${observed} / ${options.budget} jetons · demande d’arrêt`);
+        cutoff.abort();
+      });
       const heartbeat = setInterval(observer.heartbeat, 20_000).unref();
       try {
-        const execution = await command(label, process.execPath, args, snapshot, artifacts, signal, options.timeout + 30_000, observer.line);
+        const execution = await command(label, process.execPath, args, snapshot, artifacts, AbortSignal.any([signal, cutoff.signal]),
+          options.timeout + 30_000, observer.line);
         return { ...observer.finish(), execution };
       } finally {
         clearInterval(heartbeat);
@@ -445,22 +483,24 @@ async function cycle(options: Options, revision: string, artifacts: string, stat
     signal.throwIfAborted();
     if (!first.final) throw new Error('Le flux du workflow ne contient aucun résultat terminal.');
     log(`activité maximale ${first.peak} agent(s) · ${first.final.usage?.output ?? 'inconnus'} jetons de sortie`);
-    report.snapshotUnchanged = start === await fingerprint(snapshot, tracked);
+    report.snapshotUnchanged = await unchanged();
     if (!report.snapshotUnchanged) throw new Error('Les fichiers suivis ont changé dans la copie d’audit.');
     const result = first.final.result;
     if (result?.version !== 1 || result.revision !== revision || result.focus !== options.focus) {
-      report.error = first.final.error?.message ?? 'Le rapport du workflow est absent ou incompatible.';
+      report.error = report.budgetStop ? 'Arrêt demandé après franchissement du seuil observé.'
+        : first.final.error?.message ?? 'Le rapport du workflow est absent ou incompatible.';
       const reviews = first.final.runId ? await recoverReviews(snapshot, artifacts, first.final.runId, signal) : [];
       signal.throwIfAborted();
-      await anchorFindings(sourceScope, reviews, report);
+      await anchorFindings({ ...sourceScope, allowed: reviewPaths }, reviews, report);
       report.status = reviews.length ? 'partial' : 'failed';
       return report;
     }
-    await anchorFindings(sourceScope, result.reviews, report);
-    if (result.recommendation) report.candidate = await preparePatch(sourceScope, result.recommendation, scratch, artifacts);
+    const evidenceScope = { ...sourceScope, allowed: reviewPaths };
+    await anchorFindings(evidenceScope, result.reviews, report);
+    if (result.recommendation) report.candidate = await preparePatch(evidenceScope, result.recommendation, scratch, artifacts);
     const agents = first.final.agents ?? [];
     const succeeded = first.execution.code === 0 && first.final.status === 'completed' && first.final.exitCode === 0
-      && agents.length >= 2 && agents.every((agent) => agent.status === 'ok');
+      && !report.budgetStop && agents.length >= 2 && agents.every((agent) => agent.status === 'ok');
     if (options.replay && succeeded && first.final.runId) {
       const replay = await run('replay', [...base, '--resume', first.final.runId]);
       if (!replay.final) {
@@ -475,7 +515,7 @@ async function cycle(options: Options, revision: string, artifacts: string, stat
         && JSON.stringify(final.result) === JSON.stringify(result);
       report.replay = { ...summarize(final, replay.peak, replay.execution.durationMs), matches };
       signal.throwIfAborted();
-      report.snapshotUnchanged = start === await fingerprint(snapshot, tracked);
+      report.snapshotUnchanged = await unchanged();
       if (!report.snapshotUnchanged) throw new Error('Les fichiers suivis ont changé à la reprise.');
       log(matches ? 'reprise identique · zéro jeton' : 'écart constaté à la reprise');
     }
@@ -500,7 +540,7 @@ async function main(options: Options, signal: AbortSignal): Promise<number> {
     process.stdout.write(usage);
     return 0;
   }
-  const key = createHash('sha256').update(JSON.stringify([options.model, options.budget, options.timeout])).digest('hex').slice(0, 12);
+  const key = createHash('sha256').update(JSON.stringify([options.model, options.budget, options.timeout, options.file, options.line])).digest('hex').slice(0, 12);
   const state = join(options.output, `${options.focus}-${options.executor}-${key}`);
   await mkdir(state, { recursive: true, mode: 0o700 });
   let completed = 0;

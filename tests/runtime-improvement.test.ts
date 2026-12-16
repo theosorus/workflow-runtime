@@ -83,6 +83,17 @@ describe('runtime improvement monitor', () => {
             { status: 'ok', label: 'Régressions', value: { findings: [${JSON.stringify({ ...finding, line: 1 })}] } },
             { status: 'error', label: 'Comportement' },
           ] }));
+        } else if ((await readFile('src/cli/studio/run.ts','utf8')).includes('45')) {
+          const wait = setInterval(() => {}, 10000);
+          process.once('SIGTERM', () => {
+            clearInterval(wait);
+            console.log(JSON.stringify({ type: 'run.result', runId: 'wf_budget', status: 'aborted', exitCode: 143,
+              error: { code: 'ABORTED', message: 'Budget requested stop' }, usage: {input: 3, output: 12},
+            }));
+            process.exitCode = 143;
+          });
+          console.log(JSON.stringify({ type: 'agent.start', call: { callId: 'a0', label: 'Comportement' } }));
+          console.log(JSON.stringify({ type: 'agent.usage', call: { callId: 'a0', label: 'Comportement' }, usage: { input: 3, output: 12 } }));
         } else if ((await readFile('src/cli/studio/run.ts','utf8')).includes('42')) {
           console.log(JSON.stringify({ type: 'run.start', runId: 'wf_probe' }));
           console.log(JSON.stringify({ type: 'run.result', runId: 'wf_probe', status: 'failed', exitCode: 1,
@@ -137,6 +148,18 @@ describe('runtime improvement monitor', () => {
       });
       expect(await readFile(join(candidatePath, '..', 'candidate.patch'), 'utf8')).toContain('+export const answer = 44;');
       expect(await readFile(checkedFile, 'utf8')).toBe('export const answer = 43;\n');
+
+      await writeFile(checkedFile, 'export const answer = 45;\n');
+      await commit('observed budget');
+      const stopped = await exec(process.execPath,
+        ['scripts/improve-runtime.ts', '--output', output, '--budget', '10', '--file', finding.file, '--line', '1'], { cwd: repo })
+        .catch((error: { code: number; stdout: string }) => error);
+      expect(stopped).toMatchObject({ code: 1 });
+      const stoppedPath = (JSON.parse(stopped.stdout.trim()) as { path: string }).path;
+      expect(JSON.parse(await readFile(stoppedPath, 'utf8'))).toMatchObject({
+        status: 'partial', budgetStop: { threshold: 10, observed: 12 },
+        run: { runId: 'wf_budget', status: 'aborted', usage: { output: 12 } },
+      });
     });
   }, 15_000);
 });
