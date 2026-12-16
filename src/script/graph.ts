@@ -11,6 +11,8 @@ interface SourceRange {
   end: number;
 }
 
+type PromptPart = { text: string } | SourceRange;
+
 interface EditableObject {
   fields: Record<string, SourceRange & { text?: string; list?: string[] }>;
   appendAt: number;
@@ -29,6 +31,7 @@ interface GraphNode {
     model?: string;
     executor?: string;
     prompt?: SourceRange & { text?: string };
+    promptPreview?: PromptPart[];
     options?: SourceRange & { insert?: true };
     objects?: Record<string, EditableObject>;
   };
@@ -163,18 +166,55 @@ function agent(node: AnyNode, prompt: AnyNode | undefined, options: AnyNode | un
   const executor = literalText(property(property(options, 'dw'), 'executor'));
   const spread = prompt?.type === 'SpreadElement' || options?.type === 'SpreadElement';
   const objects = options === undefined || spread ? undefined : agentObjects(options);
+  const preview = prompt && !spread && literalText(prompt) === undefined ? previewParts(prompt) : undefined;
   const settings = {
     ...(label === undefined ? {} : { label }),
     ...(model === undefined ? {} : { model }),
     ...(executor === undefined ? {} : { executor }),
     ...(objects === undefined ? {} : { objects }),
     ...(prompt === undefined || spread ? {} : { prompt: { ...range(prompt), ...literalPrompt(prompt) } }),
+    ...(preview ? { promptPreview: preview } : {}),
     ...(options === undefined
       ? prompt === undefined || spread ? {} : { options: optionsInsertion(node, prompt, source) }
       : spread ? {} : { options: range(options) }),
   };
   const title = label || literalText(prompt)?.trim().split(/\s+/).slice(0, 6).join(' ') || 'Agent';
   return { ...item(node, 'agent', title), agent: settings };
+}
+
+// This is a read-only preview. A + B stays one opaque expression unless
+// one operand is definitely a string. Never turn a computed prompt into
+// editable literal text or evaluate any part of a user's workflow.
+function previewParts(node: AnyNode): PromptPart[] | undefined {
+  const parts = stringParts(node);
+  return parts && parts.some(part => 'text' in part && part.text.trim()) ? parts : undefined;
+}
+
+function stringParts(node: AnyNode, depth = 0): PromptPart[] | undefined {
+  if (depth >= 32) return undefined;
+  const text = literalText(node);
+  if (text !== undefined) return [{ text }];
+  if (node.type === 'TemplateLiteral') {
+    const expressions = node['expressions'] as AnyNode[];
+    if (expressions.length > 32) return undefined;
+    const result: PromptPart[] = [];
+    for (const [index, quasi] of (node['quasis'] as AnyNode[]).entries()) {
+      const { cooked } = quasi['value'] as { cooked?: string };
+      if (cooked === undefined) return undefined;
+      if (cooked.length) result.push({ text: cooked });
+      const expression = expressions[index];
+      if (expression) result.push(range(expression));
+    }
+    return result;
+  }
+  if (node.type !== 'BinaryExpression' || node['operator'] !== '+') return undefined;
+  const left = node['left'] as AnyNode;
+  const right = node['right'] as AnyNode;
+  const before = stringParts(left, depth + 1);
+  const after = stringParts(right, depth + 1);
+  if (!before && !after) return undefined;
+  const parts = [...(before ?? [range(left)]), ...(after ?? [range(right)])];
+  return parts.length > 65 ? undefined : parts;
 }
 
 function agentObjects(options: AnyNode): Record<string, EditableObject> | undefined {

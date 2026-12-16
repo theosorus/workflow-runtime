@@ -16,6 +16,41 @@ function records(stdout: string): Record<string, unknown>[] {
 }
 
 describe('dw graph', () => {
+  it('separates the display text of a computed prompt from opaque UTF-16 expressions', async () => {
+    await withTempDir(async (dir) => {
+      const file = join(dir, 'prompts.js');
+      const source = script([
+        'await agent("🐿️ Relis " + titre + "\\nDonnées " + JSON.stringify(notes));',
+        'await agent(`Vérifie ${a + b} avec ${sujet}`);',
+        'await agent(a + b + " cas");',
+        'await agent("réponse " + (a + b));',
+        'await agent(a + b);',
+        'await agent("texte fixe");',
+        'await agent(fabrique("ne pas faire ressortir"));',
+        'await agent(tag`ne pas décomposer ${nom}`);',
+        'await agent("première partie " + "et suite");',
+        'throw new Error("not executed");',
+      ].join('\n'));
+      await writeFile(file, source);
+      const result = await cli(['graph', file, '--json']);
+      expect(result.code).toBe(0);
+      const { nodes } = JSON.parse(result.stdout);
+      function preview(index: number) {
+        const { prompt, promptPreview } = nodes[index].agent;
+        expect(prompt).not.toHaveProperty('text');
+        return promptPreview.map((part: { text: string } | { start: number; end: number }) =>
+          'text' in part ? part.text : '[' + source.slice(part.start, part.end) + ']').join('');
+      }
+      expect(preview(0)).toBe('🐿️ Relis [titre]\nDonnées [JSON.stringify(notes)]');
+      expect(preview(1)).toBe('Vérifie [a + b] avec [sujet]');
+      expect(preview(2)).toBe('[a + b] cas');
+      expect(preview(3)).toBe('réponse [a + b]');
+      for (const i of [4, 5, 6, 7]) expect(nodes[i].agent).not.toHaveProperty('promptPreview');
+      expect(nodes[5].agent.prompt.text).toBe('texte fixe');
+      expect(preview(8)).toBe('première partie et suite');
+    });
+  });
+
   it('shows the actual guard or binding without predicting how often a loop runs', async () => {
     await withTempDir(async (dir) => {
       const file = join(dir, 'controls.js');
