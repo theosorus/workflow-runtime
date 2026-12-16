@@ -1,8 +1,10 @@
 import type { Options, SDKMessage } from '@anthropic-ai/claude-agent-sdk';
+import { readFile, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { ClaudeCodeExecutor, translateClaudePermissions, type ClaudeQueryFunction } from '../../src/executor/claude-code.js';
 import type { AgentActivity, AgentRequest, ExecutorContext, Usage } from '../../src/executor/types.js';
-import { eventsOf, run, runFailing } from '../helpers.js';
+import { eventsOf, run, runFailing, withTempDir } from '../helpers.js';
 
 /** A simulated SDK: query() records its parameters and replays messages. */
 function simulatedSdk(script: (options: Options) => AsyncIterable<unknown> | unknown[]) {
@@ -305,6 +307,40 @@ describe('Claude Code adapter: messages', () => {
     expect(sdk.calls[0]?.options.abortController?.signal.aborted).toBe(true);
     expect(sdk.closedCount()).toBe(1);
   });
+
+  it('waits for the SDK subprocess to exit before reporting an abort', () => withTempDir(async (dir) => {
+    const executable = join(dir, 'claude-fixture.mjs');
+    const marker = join(dir, 'finished');
+    await writeFile(executable, `#!/usr/bin/env node
+import { writeFileSync } from 'node:fs';
+import { createInterface } from 'node:readline';
+process.once('SIGTERM', () => setTimeout(() => {
+  writeFileSync(process.env.DW_CLAUDE_EXIT_MARKER, 'finished');
+  process.exit(0);
+}, 350));
+setTimeout(() => process.exit(1), 8_000);
+createInterface({ input: process.stdin }).on('line', (line) => {
+  const msg = JSON.parse(line);
+  if (msg.type !== 'control_request' || msg.request.subtype !== 'initialize') return;
+  console.log(JSON.stringify({ type: 'control_response', response: {
+    subtype: 'success', request_id: msg.request_id, response: {
+      commands: [], agents: [], models: [], output_style: 'default', available_output_styles: [], account: {},
+    },
+  } }));
+  console.error('ready');
+});
+`, { mode: 0o700 });
+    const abort = new AbortController();
+    const executor = new ClaudeCodeExecutor({
+      pathToClaudeCodeExecutable: executable, settingSources: [],
+      env: { CLAUDE_CONFIG_DIR: dir, DW_CLAUDE_EXIT_MARKER: marker },
+      stderr: (line) => { if (line.includes('ready')) abort.abort(); },
+    });
+    const { ctx } = context();
+    const result = await executor.run(request({ cwd: dir, signal: abort.signal }), ctx);
+    expect(result.error?.code).toBe('ABORTED');
+    expect(await readFile(marker, 'utf8')).toBe('finished');
+  }));
 
   it('never starts a query if cancelled while loading the SDK', async () => {
     const sdk = simulatedSdk(() => [init(), success()]);

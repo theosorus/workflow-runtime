@@ -6,6 +6,8 @@
  * The SDK is imported on first use, so the runtime loads without it.
  */
 
+import { spawn, type ChildProcess } from 'node:child_process';
+import { setTimeout as delay } from 'node:timers/promises';
 import type {
   Options,
   PermissionMode,
@@ -263,6 +265,8 @@ export class ClaudeCodeExecutor implements Executor {
       });
     }
 
+    let child: ChildProcess | undefined;
+    let exited: Promise<void> | undefined;
     const options: Options = {
       abortController,
       cwd: request.cwd,
@@ -284,7 +288,21 @@ export class ClaudeCodeExecutor implements Executor {
       ...(this.options.settingSources === undefined ? {} : { settingSources: this.options.settingSources }),
       ...(this.options.maxTurns === undefined ? {} : { maxTurns: this.options.maxTurns }),
       ...(this.options.persistSession === undefined ? {} : { persistSession: this.options.persistSession }),
-      ...(this.options.stderr === undefined ? {} : { stderr: this.options.stderr }),
+      spawnClaudeCodeProcess: ({ command, args, cwd, env, signal }) => {
+        const spawned = spawn(command, args, { cwd, env, signal, stdio: 'pipe', windowsHide: true });
+        child = spawned;
+        exited = new Promise<void>((resolve) => {
+          spawned.once('exit', () => resolve());
+          // Failed startup can close the streams without emitting exit.
+          spawned.once('close', () => resolve());
+        });
+        // The SDK also handles spawn errors. It can detach before our exit wait ends.
+        spawned.on('error', () => undefined);
+        const stderr = this.options.stderr;
+        if (stderr) spawned.stderr.setEncoding('utf8').on('data', (data: string) => stderr(data));
+        else spawned.stderr.resume();
+        return spawned;
+      },
       title: `dw ${ctx.runId} ${request.label}`.slice(0, 200),
     };
 
@@ -306,7 +324,8 @@ export class ClaudeCodeExecutor implements Executor {
         // already closed
       }
     }
-    return state.result(request.signal.aborted);
+    const stopped = !child || !exited || await confirmClaudeExit(child, exited);
+    return state.result(request.signal.aborted, stopped);
   }
 
   private loadQuery(): Promise<ClaudeQueryFunction> {
@@ -316,6 +335,26 @@ export class ClaudeCodeExecutor implements Executor {
       this.loaded = undefined;
     });
     return this.loaded;
+  }
+}
+
+async function confirmClaudeExit(child: ChildProcess, exited: Promise<void>): Promise<boolean> {
+  if (await exitWithin(exited, 3_000)) return true;
+  child.kill('SIGKILL');
+  if (await exitWithin(exited, 1_000)) return true;
+  child.stdin?.destroy();
+  child.stdout?.destroy();
+  child.stderr?.destroy();
+  child.unref();
+  return false;
+}
+
+async function exitWithin(exited: Promise<void>, ms: number): Promise<boolean> {
+  const timer = new AbortController();
+  try {
+    return await Promise.race([exited.then(() => true), delay(ms, false, { signal: timer.signal })]);
+  } finally {
+    timer.abort();
   }
 }
 
@@ -509,7 +548,7 @@ class ClaudeRunState {
     return usage;
   }
 
-  result(aborted: boolean): AgentResult {
+  result(aborted: boolean, stopped = true): AgentResult {
     const observedModels = Object.keys(this.final?.modelUsage ?? {});
     const base: Pick<AgentResult, 'usage' | 'model' | 'session' | 'observedModels'> = {
       usage: this.finalUsage(),
@@ -518,6 +557,7 @@ class ClaudeRunState {
       ...(observedModels.length === 0 ? {} : { observedModels }),
     };
     const fail = (error: AgentError): AgentResult => ({ status: 'error', error, ...base });
+    if (!stopped) return fail({ code: 'STOP_UNCONFIRMED', message: 'Claude Code did not confirm subprocess exit' });
     if (this.capabilityError !== undefined) return fail({ code: 'CAPABILITY', message: this.capabilityError });
     if (aborted) return fail({ code: 'ABORTED', message: 'aborted' });
     const result = this.final;
