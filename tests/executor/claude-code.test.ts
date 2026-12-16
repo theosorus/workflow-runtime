@@ -163,6 +163,23 @@ describe('Claude Code adapter: query options', () => {
     expect(sdk.calls[0]?.options.settings).toEqual({ availableModels: ['haiku'] });
   });
 
+  it('passes managed MCP credentials in the environment and leaves placeholders in the SDK configuration', async () => {
+    const sdk = simulatedSdk(() => [init(), success()]);
+    const executor = new ClaudeCodeExecutor({ query: sdk.query });
+    await executor.run(request({ mcpServers: {
+      docs: { url: 'http://127.0.0.1:9999/mcp', headers: { Authorization: 'Bearer fixture-secret' } },
+      stdio: { command: '/bin/false', env: { SERVICE_KEY: 'fixture-secret-stdio' } },
+    } }), context().ctx);
+    expect(sdk.calls[0]?.options).toMatchObject({
+      strictMcpConfig: true,
+      mcpServers: {
+        docs: { type: 'http', headers: { Authorization: '${DW_CLAUDE_MCP_0_0}' } },
+        stdio: { type: 'stdio', env: { SERVICE_KEY: '${DW_CLAUDE_MCP_1_0}' } },
+      },
+      env: { DW_CLAUDE_MCP_0_0: 'Bearer fixture-secret', DW_CLAUDE_MCP_1_0: 'fixture-secret-stdio' },
+    });
+  });
+
   it('lays the configured environment over the runtime one, removing nothing else', async () => {
     const sdk = simulatedSdk(() => [init(), success()]);
     process.env['DW_TEST_REMOVED'] = 'x';
@@ -317,30 +334,40 @@ describe('Claude Code adapter: messages', () => {
     await writeFile(executable, `#!/usr/bin/env node
 import { writeFileSync } from 'node:fs';
 import { createInterface } from 'node:readline';
-process.once('SIGTERM', () => setTimeout(() => {
-  if (process.env.DW_CLAUDE_EXIT_MODE === 'signal') process.kill(process.pid, 'SIGKILL');
-  writeFileSync(process.env.DW_CLAUDE_EXIT_MARKER, 'finished');
-  process.exit(0);
-}, 350));
+let stopping = false;
+process.on('SIGTERM', () => {
+  if (stopping) return;
+  stopping = true;
+  setTimeout(() => {
+    if (process.env.DW_CLAUDE_EXIT_MODE === 'signal') process.kill(process.pid, 'SIGKILL');
+    writeFileSync(process.env.DW_CLAUDE_EXIT_MARKER, 'finished');
+    process.exit(0);
+  }, 350);
+});
 setTimeout(() => process.exit(1), 8_000);
 createInterface({ input: process.stdin }).on('line', (line) => {
   const msg = JSON.parse(line);
+  if (msg.type === 'user') {
+    console.log(JSON.stringify({ type: 'assistant', session_id: 'fixture', parent_tool_use_id: null, message: {
+      id: 'ready', role: 'assistant', content: [{ type: 'text', text: 'ready' }], usage: { input_tokens: 0, output_tokens: 0 },
+    } }));
+    return;
+  }
   if (msg.type !== 'control_request' || msg.request.subtype !== 'initialize') return;
   console.log(JSON.stringify({ type: 'control_response', response: {
     subtype: 'success', request_id: msg.request_id, response: {
       commands: [], agents: [], models: [], output_style: 'default', available_output_styles: [], account: {},
     },
   } }));
-  console.error('ready');
 });
 `, { mode: 0o700 });
     const abort = new AbortController();
     const executor = new ClaudeCodeExecutor({
       pathToClaudeCodeExecutable: executable, settingSources: [],
       env: { CLAUDE_CONFIG_DIR: dir, DW_CLAUDE_EXIT_MARKER: marker, DW_CLAUDE_EXIT_MODE: mode },
-      stderr: (line) => { if (line.includes('ready')) abort.abort(); },
     });
     const { ctx } = context();
+    ctx.onActivity = (event) => { if (event.kind === 'text' && event.text === 'ready') abort.abort(); };
     const result = await executor.run(request({ cwd: dir, signal: abort.signal }), ctx);
     expect(result.error?.code).toBe(expected);
     if (mode === 'graceful') expect(await readFile(marker, 'utf8')).toBe('finished');

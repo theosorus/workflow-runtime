@@ -94,8 +94,9 @@ export class RunView {
         const label = oneLine(event.call.label) || event.call.slot;
         this.active.set(event.call.callId, { label, output: 0 });
         const model = event.call.model ? ` · ${oneLine(event.call.model)}` : '';
+        const executor = event.call.requestedExecutor === undefined ? oneLine(event.call.executor) : `simulation · ${oneLine(event.call.requestedExecutor)}`;
         const retry = event.rerun ? ` · rejoué (${rerunReason(event.rerun.reason)})` : '';
-        this.line(`  ${this.paintLive('→', 'accent')} ${clip(label, 100)}  ${this.paintLive(`${oneLine(event.call.executor)}${model}${retry}`, 'subtle')}`);
+        this.line(`  ${this.paintLive('→', 'accent')} ${clip(label, 100)}  ${this.paintLive(`${executor}${model}${retry}`, 'subtle')}`);
         break;
       }
       case 'agent.usage': {

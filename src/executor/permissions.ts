@@ -1,7 +1,7 @@
 import { WorkflowError, errorInfo } from '../errors.js';
 import type { AgentPermissions, CallPlan, CallPlanInput, Executor, ExecutorCapabilities } from './types.js';
 
-export type PermissionGapKind = 'read-only' | 'tool-lists';
+export type PermissionGapKind = 'read-only' | 'tool-lists' | 'mcp';
 
 export interface PermissionGap {
   kind: PermissionGapKind;
@@ -69,5 +69,5 @@ export function planCall(executor: Executor, input: CallPlanInput): CallPlan {
 
 function isGap(value: unknown): value is PermissionGap {
   const gap = value as PermissionGap | null;
-  return gap !== null && typeof gap === 'object' && (gap.kind === 'read-only' || gap.kind === 'tool-lists') && typeof gap.message === 'string';
+  return gap !== null && typeof gap === 'object' && (gap.kind === 'read-only' || gap.kind === 'tool-lists' || gap.kind === 'mcp') && typeof gap.message === 'string';
 }

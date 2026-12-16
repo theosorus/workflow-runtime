@@ -17,6 +17,7 @@ interface HistorySummary extends HistoryIdentity {
   status: RunStatus | 'incomplete' | 'unconfirmed';
   generation?: number;
   workflow?: string;
+  simulated?: true;
   started: number;
   reused: number;
   incompleteTail: boolean;
@@ -104,6 +105,7 @@ async function summarize(root: string, entry: HistoryIdentity): Promise<Workflow
       ...entry,
       status: latest?.unconfirmed ? 'unconfirmed' : latest?.status ?? 'incomplete',
       ...(latest === undefined ? {} : { generation: latest.generation, workflow: latest.workflow }),
+      ...(latest?.simulated === undefined ? {} : { simulated: latest.simulated }),
       started: latest?.started ?? 0,
       reused: latest?.reused ?? 0,
       incompleteTail: state.validLength < state.size,

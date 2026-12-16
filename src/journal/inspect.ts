@@ -18,6 +18,7 @@ export interface RunInspection {
   generations: Array<{
     generation: number;
     executionId?: string;
+    simulated?: true;
     workflow: string;
     started: number;
     reused: number;
@@ -32,6 +33,7 @@ export interface RunInspection {
     slot: string;
     label: string;
     executor: string;
+    requestedExecutor?: string;
     canWrite: boolean;
     worktreePath?: string;
     harnessSession?: string;
@@ -53,15 +55,17 @@ export async function inspectWorkflowRun({ journalDir, runId, includeResults = f
     version: 1,
     runId,
     incompleteTail: state.validLength < state.size,
-    generations: state.generations.map(({ generation, executionId, workflow, started, reused, status, unconfirmed, discarded }) => ({
+    generations: state.generations.map(({ generation, executionId, simulated, workflow, started, reused, status, unconfirmed, discarded }) => ({
       generation, workflow, started, reused,
       ...(executionId === undefined ? {} : { executionId }),
+      ...(simulated === undefined ? {} : { simulated }),
       ...(status === undefined ? {} : { status }),
       ...(unconfirmed === undefined ? {} : { unconfirmed }),
       ...(discarded === undefined ? {} : { discarded }),
     })),
     replayEntries: state.entries.map(({ generation, callId, slot, label, content, canWrite, worktreePath, outcome }) => ({
       generation, callId, slot, label, executor: content.executor, canWrite, status: outcome?.status ?? 'unfinished',
+      ...(content.requestedExecutor === undefined ? {} : { requestedExecutor: content.requestedExecutor }),
       ...(outcome === undefined ? {} : { usage: outcome.usage }),
       ...(outcome?.error === undefined ? {} : { error: outcome.error }),
       ...(worktreePath === undefined ? {} : { worktreePath }),

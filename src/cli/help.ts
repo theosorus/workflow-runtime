@@ -6,6 +6,8 @@ const commands = {
   init: ['dw init [script]', 'Créer un premier script, par défaut workflow.js'],
   check: ['dw check <script>', 'Vérifier le script et lire ses métadonnées'],
   graph: ['dw graph <script>', 'Lire la structure statique du script sans l’exécuter'],
+  builder: ['dw builder --request <json|@fichier> --executor <id> --model <id>', 'Discuter avec le builder et proposer un workflow'],
+  models: ['dw models --executor <id>', 'Lister les modèles disponibles sans démarrer d’agent'],
   run: ['dw run <script>', 'Lancer et suivre un workflow'],
   runs: ['dw runs', 'Retrouver ses exécutions journalisées'],
   inspect: ['dw inspect <runId>', 'Consulter les générations, agents et résultats'],
@@ -19,6 +21,7 @@ export function isCommand(value: string | undefined): value is Command {
 }
 
 const runOptions = [
+  ['--simulate', 'Exécuter les étapes avec le simulateur local, profils, outils et worktrees désactivés.'],
   ['--executor <id>', 'fake, opencode, claude-code ou codex. Défaut fake. Si répété, le premier est le défaut.'],
   ['--model <id>', 'Modèle unique autorisé et choisi par défaut pour un harnais réel explicite.'],
   ['--args <json|@fichier>', 'Données JSON mises à disposition du script.'],
@@ -81,6 +84,18 @@ export function commandHelp(paint: Paint, command?: Command): string {
     lines.push(optionRows(paint, [journalOption, ...journalRun, ...resumeOptions]), '');
   }
   if (command === 'inspect') options = [journalOption, ['--results', 'Afficher aussi les valeurs journalisées des agents.']];
+  if (command === 'builder') options = [
+    ['--request <json|@fichier>', 'Conversation, script courant et préférences de création.'],
+    ['--executor <id>', 'Un harnais parmi claude-code, codex, opencode et fake.'],
+    ['--model <id>', 'Modèle du builder. Obligatoire pour un harnais réel.'],
+    ['--permissions <json|@fichier>', 'Politique d’autorisation des harnais et des modèles.'],
+    ['--budget <jetons>', 'Seuil de jetons de sortie pour les nouvelles tentatives.'],
+    ['--timeout-ms <ms>', 'Délai maximal pour un tour.'],
+  ];
+  if (command === 'models') options = [
+    ['--executor <id>', 'Un harnais parmi claude-code, codex et opencode.'],
+    ['--timeout-ms <ms>', 'Délai maximal de la recherche, 15 000 ms par défaut.'],
+  ];
   if (command === 'runs') options = [journalOption, ['--limit <n>', 'Nombre maximal de runs récents. 15 par défaut.']];
   if (options.length) lines.push(heading(paint, 'Options'), optionRows(paint, options), '');
   const streams = run || command === 'demo';
@@ -92,9 +107,10 @@ export function commandHelp(paint: Paint, command?: Command): string {
     lines.push('', heading(paint, 'Exemples'),
       '  dw run workflow.js',
       '  dw run workflow.js --executor opencode --model opencode/big-pickle',
-      '  dw run workflow.js --executor fake --events');
+      '  dw run workflow.js --simulate --events');
   }
-  if (command === 'resume') lines.push('', 'Réutilise le même harnais, les mêmes arguments et le même dossier de travail.');
+  if (command === 'resume') lines.push('', 'Réutilise le même harnais, les mêmes arguments et le même dossier de travail.',
+    'Pour reprendre une simulation, ajoute --simulate.');
   return lines.join('\n') + '\n';
 }
 

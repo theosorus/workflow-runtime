@@ -5,6 +5,7 @@ import { serialize } from 'node:v8';
 import { WorkflowError, errorInfo } from './errors.js';
 import type { RunEventListener, RunStatus } from './events/types.js';
 import { createAuthorizer, validatePermissionsConfig, type PermissionsConfig } from './executor/authorization.js';
+import { FakeExecutor } from './executor/fake.js';
 import { ExecutorRegistry } from './executor/registry.js';
 import type { Executor, Usage } from './executor/types.js';
 import { FileJournal } from './journal/file-journal.js';
@@ -35,7 +36,9 @@ export interface RunWorkflowOptions {
   scriptPath?: string;
   /** Value of the `args` global, copied into the script realm. */
   args?: unknown;
-  executors: Executor[] | ExecutorRegistry;
+  executors?: Executor[] | ExecutorRegistry;
+  /** Uses only the built-in fake executor, with no profile, tools or worktrees. */
+  simulate?: boolean;
   /** Executor of agents without `dw.executor`. Defaults to the only registered executor. */
   defaultExecutor?: string;
   /** Allowed executors and models (D5). Without it, everything registered is allowed. */
@@ -81,6 +84,7 @@ export interface RunWorkflowOptions {
 
 export interface RunResult {
   runId: string;
+  simulated?: true;
   /** Identifies this execution of the run, including a single resume. */
   executionId: string;
   result: unknown;
@@ -98,6 +102,7 @@ export interface RunResult {
 export class RunFailedError extends WorkflowError {
   readonly runId: string;
   readonly executionId: string;
+  readonly simulated?: true;
   readonly status: Exclude<RunStatus, 'completed'>;
   readonly usage: Usage;
   readonly logs: string[];
@@ -115,6 +120,7 @@ export class RunFailedError extends WorkflowError {
     });
     this.runId = run.runId;
     this.executionId = run.events.executionId;
+    if (run.simulated) this.simulated = true;
     this.status = status;
     this.usage = { ...run.usage };
     this.logs = [...run.logs];
@@ -153,6 +159,7 @@ export async function runWorkflow(options: RunWorkflowOptions): Promise<RunResul
     workflow: script.meta.name,
     scriptHash: sha256(script.source),
     probe: run.probe,
+    ...(run.simulated ? { simulated: true } : {}),
     ...(contextKey === undefined ? {} : { contextKey }),
     ...(planKey === undefined ? {} : { planKey }),
     verifyChildScripts,
@@ -165,6 +172,7 @@ export async function runWorkflow(options: RunWorkflowOptions): Promise<RunResul
     concurrency: settings.concurrency,
     maxAgents: settings.maxAgents,
     budget: settings.budget,
+    ...(run.simulated ? { simulated: true } : {}),
     ...(settings.defaultExecutor === undefined ? {} : { defaultExecutor: settings.defaultExecutor }),
     ...(journal === undefined ? {} : { journal }),
   });
@@ -221,6 +229,7 @@ export async function runWorkflow(options: RunWorkflowOptions): Promise<RunResul
   run.events.emit({
     type: 'run.end',
     status: outcome.status,
+    ...(run.simulated ? { simulated: true } : {}),
     usage: { ...run.usage },
     agentCount: run.agentCount,
     durationMs: Date.now() - startedAt,
@@ -230,6 +239,7 @@ export async function runWorkflow(options: RunWorkflowOptions): Promise<RunResul
   return {
     runId: run.runId,
     executionId: run.events.executionId,
+    ...(run.simulated ? { simulated: true } : {}),
     result: outcome.result,
     usage: { ...run.usage },
     logs: [...run.logs],
@@ -245,9 +255,11 @@ function resolveSettings(options: RunWorkflowOptions): RunSettings {
   if ((options.script === undefined) === (options.scriptPath === undefined)) {
     throw invalid('pass exactly one of script and scriptPath');
   }
-  const executors = options.executors instanceof ExecutorRegistry ? options.executors : new ExecutorRegistry(options.executors ?? []);
+  const simulated = options.simulate === true;
+  const executors = simulated ? new ExecutorRegistry([new FakeExecutor({ protocolVersion: 'simulate/1' })])
+    : options.executors instanceof ExecutorRegistry ? options.executors : new ExecutorRegistry(options.executors ?? []);
 
-  let defaultExecutor = options.defaultExecutor;
+  let defaultExecutor = simulated ? 'fake' : options.defaultExecutor;
   if (defaultExecutor !== undefined && !executors.get(defaultExecutor)) {
     throw invalid(`defaultExecutor "${defaultExecutor}" is not a registered executor`);
   }
@@ -265,10 +277,11 @@ function resolveSettings(options: RunWorkflowOptions): RunSettings {
   if (workflows === null || typeof workflows !== 'object') throw invalid('workflows must be an object');
 
   const { runId, journal } = resolveJournal(options);
-  const permissionsConfig = options.permissionsConfig === undefined ? undefined : validatePermissionsConfig(options.permissionsConfig);
+  const permissionsConfig = simulated || options.permissionsConfig === undefined ? undefined : validatePermissionsConfig(options.permissionsConfig);
   return {
     runId,
     executors,
+    simulated,
     ...(defaultExecutor === undefined ? {} : { defaultExecutor }),
     authorizer: createAuthorizer(permissionsConfig),
     ...(permissionsConfig === undefined ? {} : { permissionsConfig }),
@@ -295,6 +308,7 @@ async function resolveJournalContext(settings: RunSettings, profile: string | un
   const revision = await gitHead(cwd);
   const key = sha256(canonicalJson({
     cwd, revision, profile, permissionsConfig: settings.permissionsConfig,
+    ...(settings.simulated ? { simulated: true } : {}),
   }));
   return revision === undefined ? { key } : { key, revision };
 }

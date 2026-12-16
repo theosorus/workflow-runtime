@@ -26,6 +26,8 @@ export interface AgentCallRef {
   label: string;
   phase?: string;
   executor: string;
+  /** A simulation's declared executor, when the script chose another harness. */
+  requestedExecutor?: string;
   model?: string;
 }
 
@@ -35,6 +37,7 @@ export interface RunStartEvent {
   concurrency: number;
   maxAgents: number;
   budget: number | null;
+  simulated?: true;
   defaultExecutor?: string;
   /** Persisted journal: file, generation, and what a resume can reuse. */
   journal?: JournalOpenInfo;
@@ -156,6 +159,7 @@ export type RunStatus = 'completed' | 'failed' | 'aborted';
 export interface RunEndEvent {
   type: 'run.end';
   status: RunStatus;
+  simulated?: true;
   usage: Usage;
   agentCount: number;
   durationMs: number;

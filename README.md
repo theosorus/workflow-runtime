@@ -36,6 +36,42 @@ dw run workflow.js --args '{"focus":"Préparer l’arrivée d’un contributeur"
 
 `dw init [script]` crée un fichier de départ, `workflow.js` par défaut. Si le fichier existe, la commande le laisse intact. `dw check` vérifie le script sans l’exécuter. Tant que tu ne choisis pas de harnais, `dw run` utilise l’exécuteur factice.
 
+### Simuler un workflow
+
+```sh
+dw run workflow.js --simulate --events --journal-dir .dw/runs
+dw resume wf_xxxxxxxxxxxx workflow.js --simulate
+```
+
+`--simulate` exécute le cheminement du script avec des réponses factices, y compris pour les étapes qui déclarent leur propre harnais ou modèle. Les sorties structurées sont des exemples générés à partir du schéma. Les profils, skills et serveurs MCP sont ignorés, aucun worktree n’est créé et les appels ne peuvent pas écrire. Passe les entrées ordinaires avec `--args` ou `--cwd` et laisse le simulateur utiliser les déclarations du script pour les harnais.
+
+Le résultat, les événements de run et le journal portent `simulated: true`. Les appels indiquent `executor: "fake"` et conservent le harnais déclaré dans `requestedExecutor` lorsqu’il diffère. Reprends une simulation avec `--simulate`. Pour exécuter réellement le workflow après une simulation, démarre un nouveau run.
+
+### Discuter avec le builder
+
+```sh
+dw builder --request '{"messages":[{"role":"user","content":"Prépare une checklist de démarrage."}],"size":"small","clarify":true}' \
+  --executor fake --format json
+```
+
+Chaque tour reçoit un objet JSON avec `messages` (objets `role: "user" | "assistant"` et `content`, le dernier message venant de l’utilisateur), `size` (`unrestricted`, `small`, `medium` ou `large`) et `clarify` (booléen). Ajoute `script` pour fournir le brouillon courant et `constraints` pour transmettre une liste d’exigences. Les directives de taille conseillent le builder. Le client renvoie l’historique au tour suivant pour permettre la discussion et les révisions.
+
+La réponse `version: 1` contient `message` et `usage` pour le tour. Le champ `script` contient une proposition complète passée au contrôle statique de `dw`. `issues` donne les diagnostics d’une proposition rejetée, et `warnings` liste les écarts de permissions du harnais. En cas d’échec du tour, la réponse contient `error`. Lance un script accepté avec `dw run`.
+
+Pour un tour réel, sélectionne le harnais avec `--executor` et son modèle avec `--model`. `--permissions` applique l’autorisation de modèles du lancement. Tu peux transmettre une requête sauvegardée dans un fichier avec `--request @conversation.json`.
+
+### Découvrir les modèles d’un harnais
+
+```sh
+dw models --executor claude-code --format json
+dw models --executor codex --format json
+dw models --executor opencode --format json
+```
+
+`dw models` renvoie le catalogue sans lancer d’inférence. La réponse JSON contient `version: 1`, `executor` et `models`. Utilise l’`id` exact d’une entrée comme modèle, notamment `fournisseur/modèle` pour OpenCode. Une entrée peut aussi contenir `name`, `provider`, `description` ou `isDefault`. En cas d’échec, la réponse contient `error`. `--timeout-ms` fixe le délai de découverte.
+
+La commande utilise le SDK Claude Code, le catalogue Codex App Server ou le CLI OpenCode. Avec un endpoint explicite, elle utilise une route de liste Anthropic ou OpenAI-compatible sur ce fournisseur. Certains endpoints d’inférence ne fournissent pas de catalogue. La découverte réutilise le profil `DW_HARNESS_CONFIG` et les autorisations du workflow restent définies par `--permissions`. [Claude Agent SDK](https://code.claude.com/docs/en/agent-sdk/typescript) · [Codex App Server](https://learn.chatgpt.com/docs/app-server#list-models-modellist) · [CLI OpenCode](https://opencode.ai/v1/docs/cli#models)
+
 ### Exécuter avec un harnais
 
 Sélectionne un harnais avec `--executor`. Si tu en passes plusieurs, le premier est le harnais par défaut. Le raccourci `--model` fonctionne avec un seul `--executor` explicite, parmi `claude-code`, `codex` et `opencode`. Utilise `--permissions` à la place de `--model` pour configurer plusieurs harnais ou plusieurs modèles autorisés. Cette option accepte du JSON ou `@fichier`.

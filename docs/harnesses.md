@@ -51,7 +51,9 @@ Sur OpenCode 1.18.31, `GET /session/{id}/message` peut échouer lorsqu’un mess
 | `agentType` | `Options.agent` (agent des réglages ou des plugins) ; refusé si absent de la liste `agents` du message `init`. | Agent OpenCode (`build`, `plan`, `explore` ou un agent de l'utilisateur) ; refusé s'il n'est pas dans `app.agents`. |
 | Endpoint personnalisé | Variables d'environnement : l'option `env` de l'adaptateur s'ajoute à celles du runtime (`ANTHROPIC_BASE_URL`, `ANTHROPIC_AUTH_TOKEN`...). Sans option, le processus hérite de l'environnement tel quel ; rien n'est retiré. | Configuration de fournisseur : l'option `config` part dans `OPENCODE_CONFIG_CONTENT`, fusionnée en dernier sur la configuration de l'utilisateur (texte d'aide du bundle), par exemple `provider.<id>.options.baseURL`. L'option `env` s'ajoute à l'environnement du serveur. |
 | Authentification | Session du CLI (`claude auth status`, connexion claude.ai) ou `ANTHROPIC_API_KEY`. | Identifiants de `~/.local/share/opencode/auth.json` (`opencode providers list`). |
-| MCP, skills | Chargés depuis les réglages de l'utilisateur ; le runtime ne sait pas encore en donner à un agent (capacités `mcp` et `skills` à `false`). | Idem. |
+| MCP, skills | Sélection du profil dans `mcpServers` du SDK. Les skills nommés sont lus par le runtime et ajoutés aux instructions. | Sélection MCP par configuration de serveur et règles de session. Les skills du profil sont ajoutés aux instructions. |
+
+Voir [Profils de harnais](harness-profiles.md) pour les valeurs de configuration, leur portée et les écarts de permissions.
 
 ## Modèles et permissions
 

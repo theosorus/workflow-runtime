@@ -59,6 +59,7 @@ export interface OpenCodeApi {
   status(input: { directory: string }, signal?: AbortSignal): Promise<Record<string, SessionStatus>>;
   agents(input: { directory: string }, signal?: AbortSignal): Promise<Agent[]>;
   defaultAgent(input: { directory: string }, signal?: AbortSignal): Promise<string | undefined>;
+  mcpNames?(input: { directory: string }, signal?: AbortSignal): Promise<string[]>;
   providers(input: { directory: string }, signal?: AbortSignal): Promise<{ providers: Provider[]; default: Record<string, string> }>;
   pendingRequests?(input: { directory: string; sessionIDs: readonly string[] }, signal?: AbortSignal): Promise<OpenCodePendingRequest[]>;
   /** Refuses a permission request (v1 'permission.asked' or v2 'permission.v2.asked'). */
@@ -145,6 +146,9 @@ export function createSdkApi(client: OpencodeClient): OpenCodeApi {
     },
     async defaultAgent({ directory }, signal) {
       return (await client.config.get({ directory }, requestOptions(signal))).data.default_agent;
+    },
+    async mcpNames({ directory }, signal) {
+      return Object.keys((await client.config.get({ directory }, requestOptions(signal))).data.mcp ?? {});
     },
     async providers({ directory }, signal) {
       return (await client.config.providers({ directory }, requestOptions(signal))).data;

@@ -24,6 +24,7 @@ export interface GenerationLine {
   format: string;
   runId: string;
   executionId?: string;
+  simulated?: true;
   generation: number;
   workflow: string;
   scriptHash: string;
@@ -147,6 +148,7 @@ export interface StoredCall {
 export interface JournalGenerationInfo {
   generation: number;
   executionId?: string;
+  simulated?: true;
   workflow: string;
   scriptHash: string;
   contextKey?: string;
@@ -283,6 +285,7 @@ function fold(lines: { line: JournalLine; number: number }[], expectedRunId: str
       const info: JournalGenerationInfo = {
         generation: line.generation,
         ...(line.executionId === undefined ? {} : { executionId: line.executionId }),
+        ...(line.simulated === undefined ? {} : { simulated: line.simulated }),
         workflow: line.workflow,
         scriptHash: line.scriptHash,
         ...(line.contextKey === undefined ? {} : { contextKey: line.contextKey }),
@@ -420,6 +423,10 @@ function validateLine(value: unknown): JournalLine {
       if (o['contextKey'] !== undefined) line.contextKey = string(o, 'contextKey');
       if (o['planKey'] !== undefined) line.planKey = string(o, 'planKey');
       if (o['executionId'] !== undefined) line.executionId = string(o, 'executionId');
+      if (o['simulated'] !== undefined) {
+        if (o['simulated'] !== true) throw formatError('invalid simulated generation');
+        line.simulated = true;
+      }
       if (o['replayPolicy'] !== undefined) {
         if (o['replayPolicy'] !== INTERVAL_REPLAY) throw new Error('unsupported journal replay policy');
         line.replayPolicy = INTERVAL_REPLAY;
@@ -441,6 +448,8 @@ function validateLine(value: unknown): JournalLine {
       const content = object(o['content'], 'content');
       string(content, 'prompt');
       string(content, 'executor');
+      if (content['requestedExecutor'] !== undefined) string(content, 'requestedExecutor');
+      if (content['simulatedLabel'] !== undefined) string(content, 'simulatedLabel');
       string(content, 'protocolVersion');
       object(content['permissions'], 'content.permissions');
       const line: StartedLine = {

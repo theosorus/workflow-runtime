@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
+import { buildWorkflowTurn, createSimulatedBuilder, validateBuilderRequest } from './cli/builder.js';
 import { commandHelp, isCommand, type Command } from './cli/help.js';
 import { listWorkflowRuns } from './cli/history.js';
 import { renderHistory, renderInspection } from './cli/journal-view.js';
@@ -15,11 +16,9 @@ import { errorBlock, RunView, type RunPayload } from './cli/run-view.js';
 import { heading, oneLine, palette, shellArg, terminalText, type Paint } from './cli/terminal.js';
 import { ScriptLoadError, WorkflowError, errorInfo } from './errors.js';
 import type { RunStatus } from './events/types.js';
-import { validatePermissionsConfig, type PermissionsConfig } from './executor/authorization.js';
-import { ClaudeCodeExecutor } from './executor/claude-code.js';
-import { CodexExecutor } from './executor/codex.js';
-import { FakeExecutor } from './executor/fake.js';
-import { OpenCodeExecutor } from './executor/opencode.js';
+import { createAuthorizer, validatePermissionsConfig, type PermissionsConfig } from './executor/authorization.js';
+import { BUILTIN_EXECUTOR_IDS, createBuiltinExecutor, HARNESS_CONFIG_ENV, readHarnessConfiguration } from './executor/configuration.js';
+import { discoverModels } from './executor/model-catalog.js';
 import type { Executor } from './executor/types.js';
 import { inspectWorkflowRun } from './journal/inspect.js';
 import { RunFailedError, runWorkflow } from './run.js';
@@ -39,8 +38,9 @@ export interface CliIo {
 }
 
 const DEFAULT_JOURNAL = '.dw/runs';
+type ProfileEnvironment = string | ((needed: boolean) => string | undefined);
 const commonFlags = ['help', 'format', 'json', 'no-color'];
-const executionFlags = ['args', 'executor', 'model', 'permissions', 'events', 'budget', 'concurrency',
+const executionFlags = ['args', 'executor', 'simulate', 'model', 'permissions', 'events', 'budget', 'concurrency',
   'cwd', 'timeout-ms', 'fail-on-agent-error', 'journal-dir', 'resume-context', 'acknowledge-unconfirmed'];
 const commandFlags: Record<Command, readonly string[]> = {
   run: [...executionFlags, 'resume', 'no-journal'],
@@ -51,18 +51,13 @@ const commandFlags: Record<Command, readonly string[]> = {
   runs: ['journal-dir', 'limit'],
   check: [],
   graph: [],
+  builder: ['request', 'executor', 'model', 'permissions', 'budget', 'timeout-ms'],
+  models: ['executor', 'timeout-ms'],
   init: [],
 };
 
-const BUILTIN_EXECUTORS: Record<string, () => Executor> = {
-  fake: () => new FakeExecutor(),
-  'claude-code': () => new ClaudeCodeExecutor(),
-  codex: () => new CodexExecutor(),
-  opencode: () => new OpenCodeExecutor(),
-};
-
 /** Entry point of the `dw` command. Returns the process exit code. */
-export async function main(argv: string[], io: CliIo = defaultIo(), signal?: AbortSignal): Promise<number> {
+export async function main(argv: string[], io: CliIo = defaultIo(), signal?: AbortSignal, profileEnvironment?: ProfileEnvironment): Promise<number> {
   if (argv.length === 0 && io.terminal?.studio) return openStudio(io, process.cwd(), true, true, signal);
   if (argv.length === 0 && io.terminal?.choose) {
     const chosen = await io.terminal.choose(signal);
@@ -98,7 +93,7 @@ export async function main(argv: string[], io: CliIo = defaultIo(), signal?: Abo
 
   const length = parsed.positionals.length - 1;
   const expected = command === 'init' || command === 'studio' ? [0, 1] : command === 'resume' ? [2]
-    : command === 'runs' || command === 'demo' ? [0] : [1];
+    : command === 'runs' || command === 'demo' || command === 'builder' || command === 'models' ? [0] : [1];
   if (!expected.includes(length) || rest.length > 0) {
     return commandError(io, 'Vérifie les arguments de la commande.', command);
   }
@@ -107,6 +102,14 @@ export async function main(argv: string[], io: CliIo = defaultIo(), signal?: Abo
       return commandError(io, 'Le Studio utilise un écran de terminal interactif.', command);
     }
     return openStudio(io, first ?? process.cwd(), !parsed.values['no-color'], !parsed.values['no-mouse'], signal);
+  }
+  if (command === 'builder') {
+    if (format === 'ndjson') return commandError(io, 'Cette commande accepte human ou json.', command);
+    return executeBuilder(parsed.values, { io, paint, format }, profileEnvironment, signal);
+  }
+  if (command === 'models') {
+    if (format === 'ndjson') return commandError(io, 'Cette commande accepte human ou json.', command);
+    return executeModels(parsed.values, { io, paint, format }, profileEnvironment, signal);
   }
   if (command !== 'run' && command !== 'resume' && command !== 'demo') {
     if (format === 'ndjson') return commandError(io, 'Cette commande accepte human ou json.', command);
@@ -128,12 +131,12 @@ export async function main(argv: string[], io: CliIo = defaultIo(), signal?: Abo
   if (command === 'demo') {
     const cwd = await mkdtemp(join(tmpdir(), 'dw-demo-'));
     try {
-      return await execute({ script: demoSource, fixedCwd: cwd }, args, persisted, format, io, signal);
+      return await execute({ script: demoSource, fixedCwd: cwd }, args, persisted, format, io, signal, profileEnvironment);
     } finally {
       await rm(cwd, { recursive: true, force: true });
     }
   }
-  return execute({ scriptPath: (command === 'resume' ? second : first)! }, args, persisted, format, io, signal);
+  return execute({ scriptPath: (command === 'resume' ? second : first)! }, args, persisted, format, io, signal, profileEnvironment);
 }
 
 type OutputFormat = 'human' | 'json' | 'ndjson';
@@ -147,11 +150,13 @@ async function execute(
   format: OutputFormat,
   io: CliIo,
   signal?: AbortSignal,
+  profileEnvironment?: ProfileEnvironment,
 ): Promise<number> {
+  const simulate = values.simulate === true;
   const executorIds = values.executor ?? [];
-  const unknown = executorIds.filter((id) => !Object.hasOwn(BUILTIN_EXECUTORS, id));
+  const unknown = executorIds.filter((id) => !(BUILTIN_EXECUTOR_IDS as readonly string[]).includes(id));
   if (unknown.length > 0) {
-    return commandError(io, `unknown executor ${unknown.join(', ')} (known: ${Object.keys(BUILTIN_EXECUTORS).join(', ')})`, 'run');
+    return commandError(io, `unknown executor ${unknown.join(', ')} (known: ${BUILTIN_EXECUTOR_IDS.join(', ')})`, 'run');
   }
 
   const machine = format === 'human' ? undefined : new CliOutput((text) => io.stdout(text), format === 'ndjson', (message) => io.stderr(message));
@@ -164,18 +169,28 @@ async function execute(
     ...(values.model !== undefined ? { model: values.model } : {}),
     ...(journalDir === undefined ? {} : { journalDir }),
   });
+  const ids = executorIds.length === 0 ? ['fake'] : [...new Set(executorIds)];
   let options: Awaited<ReturnType<typeof readOptions>>;
+  let executors: Executor[];
   try {
+    if (simulate && (executorIds.some((id) => id !== 'fake') || values.model !== undefined || values.permissions !== undefined)) {
+      throw new Error('--simulate utilise les déclarations du script. Retire les options de harnais réel, --model et --permissions.');
+    }
     options = await readOptions(values);
+    if (simulate) {
+      if (typeof profileEnvironment === 'function') profileEnvironment(false);
+      executors = [];
+    } else {
+      const profile = profileConfiguration(profileEnvironment);
+      executors = ids.map((id) => createBuiltinExecutor(id, profile));
+    }
   } catch (error) {
-    return output.finish({ error: { code: 'INVALID_ARGS', message: errorInfo(error).message } }, 'failed', 1);
+    return output.finish({ ...(simulate ? { simulated: true } : {}), error: { code: 'INVALID_ARGS', message: errorInfo(error).message } }, 'failed', 1);
   }
 
-  if (machine && executorIds.length === 0 && 'scriptPath' in source) {
+  if (machine && !simulate && executorIds.length === 0 && 'scriptPath' in source) {
     io.stderr('dw: no --executor given, agents run on the fake executor\n');
   }
-  const ids = executorIds.length === 0 ? ['fake'] : [...new Set(executorIds)];
-  const executors = ids.map((id) => (BUILTIN_EXECUTORS[id] as () => Executor)());
   const runSignal = machine && format === 'ndjson'
     ? AbortSignal.any(signal === undefined ? [machine.controller.signal] : [signal, machine.controller.signal])
     : signal;
@@ -189,6 +204,7 @@ async function execute(
       ...options,
       ...('fixedCwd' in source ? { cwd: source.fixedCwd } : {}),
       executors,
+      simulate,
       defaultExecutor: ids[0] as string,
       ...(journalDir === undefined ? {} : { journalDir }),
       ...(values.resume === undefined ? {} : { resumeFrom: values.resume }),
@@ -209,7 +225,7 @@ async function execute(
     status = error instanceof RunFailedError ? error.status : 'failed';
     const reason: unknown = signal?.reason;
     exitCode = status === 'aborted' && (reason === 130 || reason === 143) ? reason : 1;
-    payload = describeFailure(error);
+    payload = { ...(simulate ? { simulated: true } : {}), ...describeFailure(error) };
   } finally {
     await Promise.all(executors.map((executor) => executor.close?.().catch(() => undefined)));
   }
@@ -245,6 +261,89 @@ function outputFormat(values: Values, interactive: boolean): OutputFormat {
   return requested ?? (values.events ? 'ndjson' : values.json || !interactive ? 'json' : 'human');
 }
 
+async function executeModels(
+  values: Values,
+  { io, paint, format }: { io: CliIo; paint: Paint; format: 'human' | 'json' },
+  profileEnvironment: ProfileEnvironment | undefined,
+  signal?: AbortSignal,
+): Promise<number> {
+  try {
+    const [executor] = values.executor ?? [];
+    if (values.executor?.length !== 1 || (executor !== 'claude-code' && executor !== 'codex' && executor !== 'opencode')) {
+      throw new WorkflowError('INVALID_ARGUMENT', 'Choisis un seul harnais parmi claude-code, codex et opencode avec --executor.');
+    }
+    const timeoutMs = positiveInteger(values['timeout-ms'], '--timeout-ms') ?? 15_000;
+    if (timeoutMs > 2_147_483_647) throw new WorkflowError('INVALID_ARGUMENT', '--timeout-ms dépasse le délai pris en charge.');
+    const deadline = AbortSignal.timeout(timeoutMs);
+    const models = await discoverModels(executor, profileConfiguration(profileEnvironment),
+      signal === undefined ? deadline : AbortSignal.any([signal, deadline]));
+    if (format === 'json') {
+      await io.stdout(`${JSON.stringify({ version: 1, executor, models }, null, 2)}\n`);
+    } else {
+      const lines = models.map((model) => `  ${paint(model.id, 'accent')}${model.name === undefined ? '' : `  ${model.name}`}`);
+      await io.stdout(`\n${heading(paint, `Modèles · ${executor}`)}\n${lines.length === 0 ? '  Aucun modèle disponible.' : lines.join('\n')}\n`);
+    }
+    return 0;
+  } catch (error) {
+    const failure = describeFailure(error).error ?? { message: errorInfo(error).message };
+    await io.stdout(format === 'human' ? `\n${errorBlock(failure, paint)}\n`
+      : `${JSON.stringify({ version: 1, error: failure }, null, 2)}\n`);
+    const reason: unknown = signal?.reason;
+    return reason === 130 || reason === 143 ? reason : 1;
+  }
+}
+
+async function executeBuilder(
+  values: Values,
+  { io, paint, format }: { io: CliIo; paint: Paint; format: 'human' | 'json' },
+  profileEnvironment: ProfileEnvironment | undefined,
+  signal?: AbortSignal,
+): Promise<number> {
+  try {
+    if (!values.request) throw new WorkflowError('INVALID_ARGUMENT', 'Fournis la conversation avec --request <json|@fichier>.');
+    const [id] = values.executor ?? [];
+    if (!id || values.executor?.length !== 1) throw new WorkflowError('INVALID_ARGUMENT', 'Choisis un harnais avec --executor <id>.');
+    const requestedModel = values.model?.trim();
+    if ((values.model !== undefined || id !== 'fake') && !requestedModel) {
+      throw new WorkflowError('INVALID_ARGUMENT', 'Choisis un modèle avec --model <id>.');
+    }
+    const policy = values.permissions === undefined ? undefined
+      : validatePermissionsConfig(await readJson(values.permissions, '--permissions'));
+    const model = createAuthorizer(policy).authorize(id, requestedModel);
+    const request = validateBuilderRequest(await readJson(values.request, '--request'));
+    const budget = positiveInteger(values.budget, '--budget');
+    const timeoutMs = positiveInteger(values['timeout-ms'], '--timeout-ms');
+    const executor = id === 'fake' ? createSimulatedBuilder(request)
+      : createBuiltinExecutor(id, profileConfiguration(profileEnvironment), { builder: true });
+    const reply = await buildWorkflowTurn(request, executor, {
+      ...(model === undefined ? {} : { model }),
+      ...(budget === undefined ? {} : { budget }),
+      ...(timeoutMs === undefined ? {} : { timeoutMs }),
+      ...(signal === undefined ? {} : { signal }),
+    });
+    if (format === 'json') await io.stdout(`${JSON.stringify(reply, null, 2)}\n`);
+    else {
+      const lines = [terminalText(reply.message)];
+      for (const question of reply.questions ?? []) {
+        lines.push('', terminalText(question.prompt), ...question.choices.map((choice) => `  • ${oneLine(choice)}`));
+      }
+      for (const issue of reply.issues ?? []) {
+        lines.push(`  ${issue.line === undefined ? '' : `Ligne ${issue.line} · `}${oneLine(issue.message)}`);
+      }
+      for (const warning of reply.warnings ?? []) lines.push(`  ${oneLine(warning)}`);
+      if (reply.script !== undefined) lines.push('', terminalText(reply.script.trimEnd()));
+      await io.stdout(`${lines.join('\n')}\n`);
+    }
+    return 0;
+  } catch (error) {
+    const failure = describeFailure(error).error ?? { message: errorInfo(error).message };
+    await io.stdout(format === 'human' ? `\n${errorBlock(failure, paint)}\n`
+      : `${JSON.stringify({ version: 1, error: failure }, null, 2)}\n`);
+    const reason: unknown = signal?.reason;
+    return reason === 130 || reason === 143 ? reason : 1;
+  }
+}
+
 async function auxiliary(
   command: 'init' | 'check' | 'graph' | 'runs' | 'inspect',
   argument: string | undefined,
@@ -268,7 +367,7 @@ async function auxiliary(
           `  ${oneLine(path)}`,
           '',
           `  Vérifier  ${paint(`dw check ${commandPath}`, 'accent')}`,
-          `  Simuler   ${paint(`dw run ${commandPath} --executor fake`, 'accent')}`,
+          `  Simuler   ${paint(`dw run ${commandPath} --simulate`, 'accent')}`,
           '',
         ].join('\n'));
         break;
@@ -319,8 +418,10 @@ function parse(argv: string[]) {
     args: argv,
     allowPositionals: true,
     options: {
+      request: { type: 'string' },
       args: { type: 'string' },
       executor: { type: 'string', multiple: true },
+      simulate: { type: 'boolean' },
       model: { type: 'string' },
       permissions: { type: 'string' },
       events: { type: 'boolean' },
@@ -394,7 +495,7 @@ function positiveInteger(value: string | undefined, flag: string): number | unde
   return parsed;
 }
 
-/** `--args` and `--permissions` take inline JSON, or @path to a JSON file. */
+/** JSON options accept inline JSON or @path to a JSON file. */
 async function readJson(value: string, flag: string): Promise<unknown> {
   const text = value.startsWith('@') ? await readFile(value.slice(1), 'utf8') : value;
   try {
@@ -412,6 +513,7 @@ function describeFailure(error: unknown): RunPayload {
     return {
       runId: error.runId,
       executionId: error.executionId,
+      ...(error.simulated === undefined ? {} : { simulated: error.simulated }),
       status: error.status,
       error: { code: error.code, message: error.message, ...(error.scriptStack ? { stack: error.scriptStack } : {}) },
       usage: error.usage,
@@ -425,7 +527,11 @@ function describeFailure(error: unknown): RunPayload {
   return { error: { message: errorInfo(error).message } };
 }
 
-function defaultIo(): CliIo {
+function profileConfiguration(environment?: ProfileEnvironment) {
+  return readHarnessConfiguration(typeof environment === 'function' ? environment(true) : environment);
+}
+
+function defaultIo(profileEnvironment?: ProfileEnvironment): CliIo {
   const isTty = process.stdout.isTTY === true;
   const smartTerminal = process.env['TERM'] !== 'dumb';
   const color = smartTerminal && process.env['NO_COLOR'] === undefined;
@@ -434,11 +540,14 @@ function defaultIo(): CliIo {
   const choose = isTty && process.stdin.isTTY
     ? (signal?: AbortSignal) => chooseCommand(process.stdin, process.stdout, signal, color) : undefined;
   const studio = choose && smartTerminal
-    ? async (settings: { cwd: string; color: boolean; mouse: boolean }, signal?: AbortSignal) => (await import('./cli/studio/index.js')).startStudio({
-      ...settings, input: process.stdin, output: process.stdout,
-      execute: (argv, io, runSignal) => main(argv, io, runSignal),
-      ...(signal === undefined ? {} : { signal }),
-    }) : undefined;
+    ? async (settings: { cwd: string; color: boolean; mouse: boolean }, signal?: AbortSignal) => {
+      const environment = typeof profileEnvironment === 'function' ? profileEnvironment(true) : profileEnvironment;
+      return (await import('./cli/studio/index.js')).startStudio({
+        ...settings, input: process.stdin, output: process.stdout,
+        execute: (argv, io, runSignal) => main(argv, io, runSignal, environment),
+        ...(signal === undefined ? {} : { signal }),
+      });
+    } : undefined;
   return {
     stdout: (text) => new Promise<void>((resolve, reject) => {
       process.stdout.write(text, (error) => { if (error) reject(error); else resolve(); });
@@ -465,6 +574,12 @@ function isEntryPoint(): boolean {
 }
 
 if (isEntryPoint()) {
+  const profileEnvironment = (needed: boolean) => {
+    const raw = needed ? process.env[HARNESS_CONFIG_ENV] : undefined;
+    // Keep the raw profile out of subprocess environments.
+    delete process.env[HARNESS_CONFIG_ENV];
+    return raw;
+  };
   // The stream can also emit an error after notifying the write callback.
   process.stdout.on('error', () => {});
   // A script promise nobody handles must not crash the CLI.
@@ -483,7 +598,7 @@ if (isEntryPoint()) {
   };
   process.once('SIGINT', interrupt);
   process.once('SIGTERM', terminate);
-  main(process.argv.slice(2), defaultIo(), controller.signal).then(
+  main(process.argv.slice(2), defaultIo(profileEnvironment), controller.signal, profileEnvironment).then(
     (code) => {
       process.exitCode = signalExitCode ?? code;
     },

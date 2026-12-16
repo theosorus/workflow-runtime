@@ -26,7 +26,8 @@ export function renderHistory(entries: WorkflowRunHistoryEntry[], journalDir: st
     lines.push(`  ${paint(icon, tone)}  ${paint(oneLine(entry.runId), 'accent')}${workflow}`);
     const journal = 'started' in entry
       ? `  ·  ${count(entry.started)} lancé(s)  ·  ${count(entry.reused)} repris` : '';
-    lines.push(`     ${status}  ·  ${date.format(entry.updatedAt)}${journal}`);
+    const mode = 'simulated' in entry && entry.simulated ? '  ·  Simulation' : '';
+    lines.push(`     ${status}${mode}  ·  ${date.format(entry.updatedAt)}${journal}`);
     if ('unfinishedWriters' in entry && entry.unfinishedWriters > 0) {
       lines.push(`     ${count(entry.unfinishedWriters)} écriture(s) sans résultat durable`);
     }
@@ -51,7 +52,8 @@ export function renderInspection(snapshot: RunInspection, paint: Paint): string 
   for (const generation of snapshot.generations) {
     const [icon, status, tone] = statuses[generation.unconfirmed ? 'unconfirmed' : generation.status ?? 'incomplete'];
     const metrics = `${count(generation.started)} lancé(s)  ·  ${count(generation.reused)} repris`;
-    lines.push(`  ${paint(icon, tone)}  #${generation.generation}  ${oneLine(generation.workflow)}  ·  ${status}  ·  ${metrics}`);
+    const mode = generation.simulated ? '  ·  Simulation' : '';
+    lines.push(`  ${paint(icon, tone)}  #${generation.generation}  ${oneLine(generation.workflow)}  ·  ${status}${mode}  ·  ${metrics}`);
     if (generation.executionId) lines.push(`     ${paint(oneLine(generation.executionId), 'subtle')}`);
     if (generation.discarded) lines.push(`     ${count(generation.discarded.entries)} entrée(s) écartée(s) après un changement de contexte.`);
   }
@@ -61,7 +63,8 @@ export function renderInspection(snapshot: RunInspection, paint: Paint): string 
     const [icon, status, tone] = call.status === 'ok' ? ['✓', 'Réussi', 'success'] as const
       : call.status === 'error' ? ['×', 'Erreur', 'error'] as const
       : call.status === 'skipped' ? ['–', 'Ignoré', 'subtle'] as const : ['!', 'Sans résultat', 'warning'] as const;
-    const info = [call.executor, call.slot, `#${call.generation}`, status];
+    const executor = call.requestedExecutor === undefined ? call.executor : `${call.executor} (${call.requestedExecutor})`;
+    const info = [executor, call.slot, `#${call.generation}`, status];
     if (call.usage) info.push(`${count(call.usage.output)} jetons de sortie`);
     lines.push(`  ${paint(icon, tone)}  ${clip(oneLine(call.label), 80)}  ${paint(info.map(oneLine).join('  ·  '), 'subtle')}`);
     if (call.canWrite && call.status === 'unfinished') lines.push('     Écriture possible sans résultat durable.');

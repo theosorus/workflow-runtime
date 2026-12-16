@@ -1,6 +1,7 @@
 import { WorkflowError, errorInfo, type ErrorInfo } from '../errors.js';
 import type { AgentCallRef, HarnessInfo, WorktreeOutcome } from '../events/types.js';
 import { planCall } from '../executor/permissions.js';
+import { applyProfile, type PreparedAgentProfile } from '../executor/profile.js';
 import {
   addUsage,
   emptyUsage,
@@ -33,9 +34,9 @@ import type { Worktree } from './worktree.js';
 interface PreparedCall {
   run: RunContext;
   scope: Scope;
-  prompt: string;
   options: AgentOptions;
   executor: Executor;
+  profile: PreparedAgentProfile;
   model: string | undefined;
   allowedModels: readonly string[] | undefined;
   schema: CompiledSchema | undefined;
@@ -82,7 +83,8 @@ export async function runAgent(
   }
   const options = parseAgentOptions(toHost(rawOptions));
 
-  const executorId = options.dw.executor ?? run.defaultExecutor;
+  const declaredExecutor = options.dw.executor;
+  const executorId = run.simulated ? run.defaultExecutor : declaredExecutor ?? run.defaultExecutor;
   if (executorId === undefined) {
     throw new WorkflowError('NO_EXECUTOR', 'no executor for this agent: set agent({ dw: { executor } }) or the run defaultExecutor');
   }
@@ -93,31 +95,47 @@ export async function runAgent(
   }
   const model = run.authorizer.authorize(executorId, options.model);
   const allowedModels = run.authorizer.allowedModels(executorId);
+  const requestedExecutor = run.simulated && declaredExecutor !== undefined && declaredExecutor !== executorId
+    ? { requestedExecutor: declaredExecutor } : {};
   if (options.agentType !== undefined && !executor.capabilities.agentType) {
     throw new WorkflowError('CAPABILITY', `executor "${executorId}" cannot run agentType "${options.agentType}"`);
   }
   const schema = options.schema === undefined ? undefined : compileSchema(options.schema);
   // The executor translates the permissions (D6) and may refuse the call.
-  const plan = planCall(executor, {
+  const input = {
     permissions: options.dw.permissions,
     ...(model === undefined ? {} : { model }),
     ...(allowedModels === undefined ? {} : { allowedModels }),
     ...(options.effort === undefined ? {} : { effort: options.effort }),
     ...(options.agentType === undefined ? {} : { agentType: options.agentType }),
     ...(schema === undefined ? {} : { schema: schema.schema }),
+  };
+  const profile: PreparedAgentProfile = run.simulated
+    ? { prompt, permissions: { mode: 'read-only', tools: { allow: [] } } }
+    : executor.prepare?.({ ...input, prompt }, options.dw) ?? applyProfile({ ...input, prompt }, options.dw, undefined, undefined);
+  const plan = planCall(executor, {
+    ...input,
+    permissions: profile.permissions,
+    ...(profile.mcpServers === undefined ? {} : { mcpServers: profile.mcpServers }),
   });
+  if (profile.mcpRemoved) {
+    plan.gaps.push({ kind: 'mcp', message: 'Les serveurs MCP du profil sont désactivés pour cet appel en lecture seule.' });
+  }
   const writer = !plan.readOnly;
 
   run.checkAgentCap();
   run.agentCount++;
   const seq = run.callSeq++;
   const callId = `a${seq}`;
+  const label = options.label ?? defaultLabel(prompt);
 
   const content: JournalCallContent = {
     prompt,
     executor: executorId,
-    protocolVersion: executor.protocolVersion,
-    permissions: options.dw.permissions,
+    ...requestedExecutor,
+    ...(run.simulated ? { simulatedLabel: label } : {}),
+    protocolVersion: profile.fingerprint === undefined ? executor.protocolVersion : `${executor.protocolVersion}:${profile.fingerprint}`,
+    permissions: profile.permissions,
     ...(model === undefined ? {} : { model }),
     ...(options.effort === undefined ? {} : { effort: options.effort }),
     ...(schema === undefined ? {} : { schema: schema.schema }),
@@ -128,7 +146,6 @@ export async function runAgent(
   const { index, slot, occurrence } = scope.registerCall(contentHash);
   if (scope.noteIssue(run.epoch)) run.markRacy(scope.path);
 
-  const label = options.label ?? defaultLabel(prompt);
   const phase = options.phase ?? instance.currentPhase;
   const ref: AgentCallRef = {
     callId,
@@ -137,6 +154,7 @@ export async function runAgent(
     slot,
     label,
     executor: executorId,
+    ...requestedExecutor,
     ...(phase === undefined ? {} : { phase }),
     ...(model === undefined ? {} : { model }),
   };
@@ -162,6 +180,7 @@ export async function runAgent(
     slot,
     label,
     executor: executorId,
+    ...requestedExecutor,
     status: 'running',
     canWrite: writer,
     attempts: 0,
@@ -196,9 +215,9 @@ export async function runAgent(
   return executeLive({
     run,
     scope,
-    prompt,
     options,
     executor,
+    profile,
     model,
     allowedModels,
     schema,
@@ -316,20 +335,21 @@ async function executeLiveBusy(call: PreparedCall): Promise<unknown> {
 /** Everything that happens while the agent holds a concurrency slot. Never throws. */
 async function runInSlot(call: PreparedCall, usage: Usage, progress: Progress): Promise<LiveResult> {
   const { run, options } = call;
+  const isolation = run.simulated ? undefined : options.isolation;
   let worktree: Worktree | undefined;
   let safeToRelease = true;
   if (run.signal.aborted) return abortedResult();
   try {
     // The call may have waited for a slot while other agents spent the budget.
     run.checkBudget();
-    if (options.isolation === 'worktree') {
+    if (isolation === 'worktree') {
       worktree = await run.worktrees.create(run.cwd, run.signal);
       call.record.worktree = { path: worktree.path, kept: true };
       call.journalCall.worktreePath = worktree.path;
     }
     if (run.signal.aborted) return abortedResult();
     const cwd = worktree?.cwd ?? run.cwd;
-    const permissions = options.dw.permissions;
+    const permissions = call.profile.permissions;
     for (const gap of call.plan.gaps) {
       run.events.emit({
         type: 'permission.gap',
@@ -359,7 +379,7 @@ async function runInSlot(call: PreparedCall, usage: Usage, progress: Progress): 
       canWrite: call.canWrite,
       cwd,
       ...(options.effort === undefined ? {} : { effort: options.effort }),
-      ...(options.isolation === undefined ? {} : { isolation: options.isolation }),
+      ...(isolation === undefined ? {} : { isolation }),
       ...(options.agentType === undefined ? {} : { agentType: options.agentType }),
       ...(call.rerun === undefined ? {} : { rerun: call.rerun }),
     });
@@ -385,7 +405,7 @@ async function runInSlot(call: PreparedCall, usage: Usage, progress: Progress): 
 async function attemptLoop(call: PreparedCall, cwd: string, usage: Usage, progress: Progress): Promise<LiveResult> {
   const { run, executor, schema, options } = call;
   const native = executor.capabilities.structuredOutput === 'native';
-  const firstPrompt = schema && !native ? structuredOutputPrompt(call.prompt, schema.schema) : call.prompt;
+  const firstPrompt = schema && !native ? structuredOutputPrompt(call.profile.prompt, schema.schema) : call.profile.prompt;
   let prompt = firstPrompt;
   let failures = 0;
   let sendSchema = schema !== undefined;
@@ -396,9 +416,10 @@ async function attemptLoop(call: PreparedCall, cwd: string, usage: Usage, progre
     const request: AgentRequest = {
       prompt,
       cwd,
-      permissions: options.dw.permissions,
+      permissions: call.profile.permissions,
       label: call.ref.label,
       signal: run.signal,
+      ...(call.profile.mcpServers === undefined ? {} : { mcpServers: call.profile.mcpServers }),
       ...(call.model === undefined ? {} : { model: call.model }),
       ...(call.allowedModels === undefined ? {} : { allowedModels: call.allowedModels }),
       ...(run.budgetTotal === null ? {} : { budget: run.budgetTotal }),

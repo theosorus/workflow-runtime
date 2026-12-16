@@ -34,9 +34,11 @@ export class CodexAppServer {
     env: NodeJS.ProcessEnv,
     disableDelegation: boolean,
     onNotification: (method: string, params: RpcObject) => void,
+    configuration: readonly string[] = [],
   ) {
     const args = ['app-server', '--listen', 'stdio://'];
     if (disableDelegation) args.push('--disable', 'multi_agent');
+    for (const override of configuration) args.push('-c', override);
     this.child = spawn(executable, args, { cwd, env, stdio: 'pipe', windowsHide: true });
     this.lines = createInterface({ input: this.child.stdout, crlfDelay: Infinity });
     // Child stderr can include prompts, credentials or arbitrary tool output.

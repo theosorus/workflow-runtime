@@ -13,6 +13,7 @@
  */
 
 import type { PermissionGap } from './permissions.js';
+import type { PreparedAgentProfile, ProfileMcpServer, ProfileSelection } from './profile.js';
 
 export type StructuredOutputSupport = 'native' | 'none';
 
@@ -73,6 +74,8 @@ export interface AgentRequest {
   cwd: string;
   schema?: JsonSchema;
   permissions: AgentPermissions;
+  /** MCP selection resolved against the user's profile. Absent keeps native defaults. */
+  mcpServers?: Record<string, ProfileMcpServer>;
   agentType?: string;
   label: string;
   phase?: string;
@@ -186,6 +189,7 @@ export interface ExecutorContext {
 /** What plan() receives: the parts of a call that decide whether and how it can run. */
 export interface CallPlanInput {
   permissions: AgentPermissions;
+  mcpServers?: Record<string, ProfileMcpServer>;
   model?: string;
   allowedModels?: readonly string[];
   effort?: Effort;
@@ -208,6 +212,8 @@ export interface Executor {
   /** Part of a call's identity: a new protocol version invalidates journal entries. */
   readonly protocolVersion: string;
   readonly capabilities: ExecutorCapabilities;
+  /** Applies a user profile before permissions are planned and the call is journaled. */
+  prepare?(input: CallPlanInput & { prompt: string }, selection: ProfileSelection): PreparedAgentProfile;
   /**
    * Checks and translates one call before it is journaled. Throws to refuse
    * it (agent() throws). Without plan(), the capabilities decide.

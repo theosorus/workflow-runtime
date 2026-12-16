@@ -60,6 +60,8 @@ export interface ClaudeCodeExecutorOptions {
   maxTurns?: number;
   /** Keep the session transcripts under ~/.claude/projects. Default true. */
   persistSession?: boolean;
+  /** Skip non-managed lifecycle hooks for conversational drafting. */
+  disableAllHooks?: boolean;
   /** Receives the stderr of the Claude Code process. */
   stderr?: (data: string) => void;
   /** Replaces the SDK's query() (tests). */
@@ -75,9 +77,7 @@ export const CLAUDE_CODE_CAPABILITIES: ExecutorCapabilities = {
   // includePartialMessages: message_start / message_delta carry the usage.
   streamingUsage: true,
   cancel: true,
-  // Claude Code loads the user's own MCP servers and skills from its
-  // settings; the runtime cannot hand an agent servers or skills of its own yet.
-  mcp: false,
+  mcp: true,
   skills: false,
   // Options.agent: the agent definition (settings or plugins) runs the session.
   agentType: true,
@@ -233,6 +233,9 @@ export class ClaudeCodeExecutor implements Executor {
 
   plan(input: CallPlanInput): CallPlan {
     const plan = translateClaudePermissions(input.permissions);
+    if (plan.strictMcpConfig && Object.keys(input.mcpServers ?? {}).length > 0) {
+      plan.gaps.push({ kind: 'mcp', message: 'La politique d’outils de Claude Code exclut les serveurs MCP sélectionnés.' });
+    }
     return { gaps: plan.gaps, readOnly: plan.readOnly };
   }
 
@@ -252,6 +255,20 @@ export class ClaudeCodeExecutor implements Executor {
     if (request.signal.aborted) return { status: 'error', error: { code: 'ABORTED', message: 'aborted' } };
 
     const permissions = translateClaudePermissions(request.permissions);
+    const mcpEnv: NodeJS.ProcessEnv = {};
+    const references = (values: Record<string, string> | undefined, index: number) => Object.fromEntries(
+      Object.entries(values ?? {}).map(([name, value], sequence) => {
+        const key = `DW_CLAUDE_MCP_${index}_${sequence}`;
+        mcpEnv[key] = value;
+        return [name, '${' + key + '}'];
+      }),
+    );
+    const configuredMcp: Options['mcpServers'] = request.mcpServers === undefined || permissions.strictMcpConfig
+      ? undefined : Object.fromEntries(Object.entries(request.mcpServers).map(([name, server], index) => [name,
+        'command' in server
+          ? { type: 'stdio', command: server.command, ...(server.args === undefined ? {} : { args: server.args }), env: references(server.env, index) }
+          : { type: 'http', url: server.url, headers: references(server.headers, index) },
+      ]));
     const abortController = new AbortController();
     const onAbort = () => abortController.abort(request.signal.reason);
     request.signal.addEventListener('abort', onAbort, { once: true });
@@ -277,13 +294,17 @@ export class ClaudeCodeExecutor implements Executor {
       ...(permissions.tools === undefined ? {} : { tools: permissions.tools }),
       ...(permissions.allowedTools.length === 0 ? {} : { allowedTools: permissions.allowedTools }),
       ...(permissions.disallowedTools.length === 0 ? {} : { disallowedTools: permissions.disallowedTools }),
-      ...(permissions.strictMcpConfig ? { strictMcpConfig: true, mcpServers: {} } : {}),
+      ...(permissions.strictMcpConfig ? { strictMcpConfig: true, mcpServers: {} }
+        : configuredMcp === undefined ? {} : { strictMcpConfig: true, mcpServers: configuredMcp }),
       ...(request.model === undefined ? {} : { model: request.model }),
-      ...(request.allowedModels === undefined ? {} : { settings: { availableModels: [...request.allowedModels] } }),
+      ...(request.allowedModels === undefined && !this.options.disableAllHooks ? {} : { settings: {
+        ...(request.allowedModels === undefined ? {} : { availableModels: [...request.allowedModels] }),
+        ...(this.options.disableAllHooks ? { disableAllHooks: true } : {}),
+      } }),
       ...(typeof request.effort === 'string' ? { effort: request.effort } : {}),
       ...(request.schema === undefined ? {} : { outputFormat: { type: 'json_schema', schema: request.schema } }),
       ...(request.agentType === undefined ? {} : { agent: request.agentType }),
-      ...(this.options.env === undefined ? {} : { env: mergeEnv(this.options.env) }),
+      ...(this.options.env === undefined && Object.keys(mcpEnv).length === 0 ? {} : { env: mergeEnv({ ...this.options.env, ...mcpEnv }) }),
       ...(this.options.pathToClaudeCodeExecutable === undefined ? {} : { pathToClaudeCodeExecutable: this.options.pathToClaudeCodeExecutable }),
       ...(this.options.settingSources === undefined ? {} : { settingSources: this.options.settingSources }),
       ...(this.options.maxTurns === undefined ? {} : { maxTurns: this.options.maxTurns }),

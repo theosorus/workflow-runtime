@@ -1,6 +1,8 @@
 import { WorkflowError, errorInfo } from '../errors.js';
 import { CodexAppServer, CodexRpcError, rpcObject, waitForCodex, type RpcObject } from './codex-api.js';
+import { codexProfile } from './codex-profile.js';
 import { permissionGaps } from './permissions.js';
+import type { ProfileProvider } from './profile.js';
 import { allowList, denyList } from './tools.js';
 import {
   type AgentActivity, type AgentError, type AgentRequest, type AgentResult, type CallPlan, type CallPlanInput,
@@ -14,7 +16,7 @@ export const CODEX_CAPABILITIES: ExecutorCapabilities = {
   toolLists: false,
   streamingUsage: true,
   cancel: true,
-  mcp: false,
+  mcp: true,
   skills: false,
   agentType: false,
 };
@@ -24,6 +26,8 @@ export interface CodexExecutorOptions {
   executable?: string;
   /** Added to the subprocess environment, e.g. CODEX_HOME or OPENAI_BASE_URL. */
   env?: NodeJS.ProcessEnv;
+  provider?: ProfileProvider;
+  builder?: boolean;
 }
 
 const START_TIMEOUT_MS = 15_000;
@@ -62,13 +66,46 @@ export class CodexExecutor implements Executor {
     let server: CodexAppServer | undefined;
     let result: AgentResult;
     try {
-      server = new CodexAppServer(
-        this.options.executable ?? 'codex', request.cwd, { ...process.env, ...this.options.env },
-        disableDelegation, (method, params) => turn.receive(method, params),
-      );
+      const managed = this.options.builder ? {} : request.mcpServers;
+      const launch = (servers: typeof managed, disabled?: readonly string[]) => {
+        const profile = codexProfile(this.options.provider, servers, this.options.builder === true, disabled);
+        return new CodexAppServer(
+          this.options.executable ?? 'codex', request.cwd, { ...process.env, ...this.options.env, ...profile.env },
+          disableDelegation, (method, params) => turn.receive(method, params), profile.overrides,
+        );
+      };
+      server = launch(undefined);
+      await initializeCodex(server, request.signal);
+      if (managed !== undefined) {
+        let actual = await codexMcpServers(server, request);
+        const reserved = new Set(Object.keys(actual));
+        const selected = Object.fromEntries(Object.entries(managed).map(([name, value]) => {
+          // Avoid inheriting headers or credentials from a transport that
+          // happened to use the same name in the user's native config.
+          let effective = name;
+          while (reserved.has(effective)) effective = `dw-${effective}`;
+          reserved.add(effective);
+          return [effective, value];
+        }));
+        const expected = new Set(Object.keys(selected));
+        const extra = Object.keys(actual).filter((name) => actual[name] === true);
+        if (extra.length !== 0 || expected.size !== 0) {
+          // CLI TOML tables merge with inherited MCP servers. Disable them
+          // by name, and use fresh names for transports defined by DW.
+          await server.close();
+          server = launch(selected, extra);
+          await initializeCodex(server, request.signal);
+          actual = await codexMcpServers(server, request);
+        }
+        const enabled = Object.keys(actual).filter((name) => actual[name] === true);
+        if (enabled.length !== expected.size || enabled.some((name) => !expected.has(name))) {
+          throw new WorkflowError('CAPABILITY', 'Codex n’a pas appliqué la sélection des serveurs MCP du profil.');
+        }
+      }
       result = await this.runTurn(server, turn, request, ctx);
     } catch (error) {
-      result = failure({ code: 'HARNESS', message: errorInfo(error).message });
+      result = request.signal.aborted ? failure({ code: 'ABORTED', message: 'Codex agent interrupted' })
+        : failure({ code: error instanceof WorkflowError ? error.code : 'HARNESS', message: errorInfo(error).message });
     } finally {
       await server?.close();
     }
@@ -81,13 +118,10 @@ export class CodexExecutor implements Executor {
     const outputSchema = codexOutputSchema(request.schema);
     let submitted = false;
     try {
-      await waitForCodex(server.request('initialize', {
-        clientInfo: { name: 'workflow_runtime', title: 'Dynamic Workflow Runtime', version: '0.0.0' },
-      }), startup);
-      server.initialized();
       const sandbox = request.permissions.mode === 'read-only' ? 'read-only' : 'workspace-write';
       const started = await waitForCodex(server.request('thread/start', {
         cwd: request.cwd, sandbox, approvalPolicy: 'never', model: request.model,
+        ...(this.options.builder ? { ephemeral: true } : {}),
       }), startup);
       turn.threadId = text(rpcObject(started['thread'])['id']);
       const model = text(started['model']);
@@ -145,6 +179,23 @@ export class CodexExecutor implements Executor {
       return failure({ code: 'HARNESS', message: errorInfo(error).message });
     }
   }
+}
+
+export async function initializeCodex(server: CodexAppServer, signal: AbortSignal): Promise<void> {
+  await waitForCodex(server.request('initialize', {
+    clientInfo: { name: 'workflow_runtime', title: 'Dynamic Workflow Runtime', version: '0.0.0' },
+  }), AbortSignal.any([signal, AbortSignal.timeout(START_TIMEOUT_MS)]));
+  server.initialized();
+}
+
+async function codexMcpServers(server: CodexAppServer, request: AgentRequest): Promise<Record<string, boolean>> {
+  const result = await waitForCodex(server.request('config/read', { cwd: request.cwd }),
+    AbortSignal.any([request.signal, AbortSignal.timeout(START_TIMEOUT_MS)]));
+  if (result['config'] === null || typeof result['config'] !== 'object') {
+    throw new WorkflowError('CAPABILITY', 'Impossible de vérifier les serveurs MCP de Codex.');
+  }
+  return Object.fromEntries(Object.entries(rpcObject(rpcObject(result['config'])['mcp_servers']))
+    .map(([name, configuration]) => [name, rpcObject(configuration)['enabled'] !== false]));
 }
 
 class CodexTurn {

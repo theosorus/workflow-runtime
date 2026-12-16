@@ -13,11 +13,13 @@ export interface AgentOptions {
   dw: {
     executor?: string;
     permissions: AgentPermissions;
+    skills?: string[];
+    mcpServers?: string[];
   };
 }
 
 const EFFORT_LEVELS: readonly EffortLevel[] = ['low', 'medium', 'high', 'xhigh', 'max'];
-const DW_KEYS = ['executor', 'permissions'];
+const DW_KEYS = ['executor', 'permissions', 'skills', 'mcpServers'];
 const PERMISSION_KEYS = ['mode', 'tools'];
 const TOOL_KEYS = ['allow', 'deny'];
 
@@ -78,6 +80,14 @@ function parseDw(raw: unknown): AgentOptions['dw'] {
   if (executor !== undefined) {
     if (typeof executor !== 'string' || executor === '') throw invalid('dw.executor must be the id of a registered executor');
     out.executor = executor;
+  }
+  for (const key of ['skills', 'mcpServers'] as const) {
+    const list = dw[key];
+    if (list === undefined) continue;
+    if (!Array.isArray(list) || !list.every((name: unknown) => typeof name === 'string' && name.length > 0)) {
+      throw invalid(`dw.${key} must be an array of names`);
+    }
+    out[key] = [...(list as string[])];
   }
   return out;
 }

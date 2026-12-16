@@ -45,6 +45,7 @@ export interface AgentRecord {
   label: string;
   phase?: string;
   executor: string;
+  requestedExecutor?: string;
   model?: string;
   status: AgentRecordStatus;
   canWrite: boolean;
@@ -74,6 +75,7 @@ export interface WorkflowInstance {
 export interface RunSettings {
   runId: string;
   executors: ExecutorRegistry;
+  simulated: boolean;
   defaultExecutor?: string;
   authorizer: Authorizer;
   permissionsConfig?: PermissionsConfig;
@@ -94,6 +96,7 @@ export class RunContext {
   readonly runId: string;
   readonly events: RunEventEmitter;
   readonly executors: ExecutorRegistry;
+  readonly simulated: boolean;
   readonly defaultExecutor: string | undefined;
   readonly authorizer: Authorizer;
   readonly journal: Journal;
@@ -133,6 +136,7 @@ export class RunContext {
     this.runId = settings.runId;
     this.events = new RunEventEmitter(settings.runId);
     this.executors = settings.executors;
+    this.simulated = settings.simulated;
     this.defaultExecutor = settings.defaultExecutor;
     this.authorizer = settings.authorizer;
     this.journal = settings.journal;

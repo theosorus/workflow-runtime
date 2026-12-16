@@ -91,11 +91,11 @@ D15 le rend possible : chaque appel du journal porte le chemin de son nœud. On 
 
 ### Q16. Endpoints personnalisés et modèles locaux
 
-Proposition : ne pas écrire notre propre harnais ; passer par les harnais qui acceptent une URL de base (Claude Code via `ANTHROPIC_BASE_URL` derrière une gateway, providers de Codex et d'OpenCode). À vérifier pour chacun.
+Les profils de harnais acceptent des endpoints personnalisés. Reste à vérifier les cas réels avec différents fournisseurs et la portabilité vers les versions majeures suivantes. [Profils de harnais](harness-profiles.md)
 
 ### Q17. Authentification
 
-Clés API, ou session déjà connectée des CLI installés ? Pour un usage perso, le CLI installé est le plus simple. Pour un produit distribué, l'usage normal passe par des clés API. À vérifier selon les conditions de chaque fournisseur.
+L’app locale accepte une clé stockée dans le Trousseau ou une connexion déjà configurée dans le harnais. Les modalités d’un produit distribué dépendent des conditions de chaque fournisseur.
 
 ### Q18. Terminal d'un agent
 
@@ -114,10 +114,6 @@ Change la question des clés, de la sécurité du sandbox, de l'effort sur l'UX 
 ### Q21. Surtout du code, ou aussi des tâches génériques ?
 
 Code (worktrees, migrations) ou aussi recherche, documents ? Détermine si l'isolation git est centrale.
-
-### Q22. Où vit le builder ?
-
-Proposition : dans le runtime (par exemple `dw new "..."`), pour qu'il marche sans l'app. Point de départ de son skill : le matériel de `../workflow-skill/`.
 
 ### Q23. Langue des repos
 

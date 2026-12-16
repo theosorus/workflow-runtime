@@ -61,9 +61,7 @@ export const OPENCODE_CAPABILITIES: ExecutorCapabilities = {
   // message.updated events carry the tokens of each assistant message.
   streamingUsage: true,
   cancel: true,
-  // OpenCode loads the user's own MCP servers and skills from its
-  // configuration; the runtime cannot hand an agent servers or skills of its own yet.
-  mcp: false,
+  mcp: true,
   skills: false,
   // agentType names an OpenCode agent (build, plan, explore, or the user's own).
   agentType: true,
@@ -269,6 +267,12 @@ export class OpenCodeExecutor implements Executor {
         message: 'OpenCode delegation is disabled with a model allowlist because subagents can select their own models',
       });
     }
+    if (input.mcpServers !== undefined) {
+      plan.gaps.push({
+        kind: 'mcp',
+        message: 'OpenCode masque les outils MCP hors sélection. Des serveurs hérités peuvent être connectés par le harnais.',
+      });
+    }
     return { gaps: plan.gaps, readOnly: false };
   }
 
@@ -312,6 +316,7 @@ class OpenCodeHub {
   private readonly stop = new AbortController();
   private readonly agentLists = new Map<string, CacheEntry<Agent[]>>();
   private readonly defaultAgents = new Map<string, CacheEntry<string | undefined>>();
+  private readonly mcpNames = new Map<string, CacheEntry<string[]>>();
   private readonly variantLists = new Map<string, CacheEntry<Map<string, string[]>>>();
   private loop: Promise<void> = Promise.resolve();
 
@@ -358,6 +363,7 @@ class OpenCodeHub {
     if (payload.type === 'project.updated' || payload.type === 'server.instance.disposed' || payload.type === 'server.connected') {
       this.agentLists.clear();
       this.defaultAgents.clear();
+      this.mcpNames.clear();
       this.variantLists.clear();
     }
     if (payload.type === 'session.created') {
@@ -447,6 +453,18 @@ class OpenCodeHub {
     try {
       const permission = openCodeSessionRules(plan, agent.permission);
       if (request.allowedModels !== undefined) permission.push({ permission: 'task', pattern: '*', action: 'deny' });
+      if (request.mcpServers !== undefined) {
+        const list = this.api.mcpNames;
+        if (!list) return { status: 'error', error: { code: 'CAPABILITY', message: 'Impossible de vérifier la sélection MCP dans OpenCode.' } };
+        const names = await this.config(this.mcpNames, cacheKey, (signal) => list({ directory }, signal), request.signal);
+        const selected = new Set(Object.keys(request.mcpServers));
+        if ([...selected].some((name) => !names.includes(name))) {
+          return { status: 'error', error: { code: 'CAPABILITY', message: 'OpenCode n’a pas chargé tous les serveurs MCP sélectionnés.' } };
+        }
+        for (const name of names) {
+          if (!selected.has(name)) permission.push({ permission: `${name.replace(/[^\w-]/g, '_')}_*`, pattern: '*', action: 'deny' });
+        }
+      }
       const session = await this.request((signal) => this.api.createSession({
         directory,
         title: `dw ${ctx.runId} ${request.label}`.slice(0, 200),

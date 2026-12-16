@@ -54,6 +54,7 @@ export interface JournalRunProbe {
 export interface JournalRunInfo {
   runId: string;
   executionId?: string;
+  simulated?: true;
   /** meta.name of the root script. */
   workflow: string;
   /** sha256 of the root script source. */
@@ -90,6 +91,9 @@ export interface JournalDiscard {
 export interface JournalCallContent {
   prompt: string;
   executor: string;
+  requestedExecutor?: string;
+  /** The built-in simulator includes the step label in its text response. */
+  simulatedLabel?: string;
   protocolVersion: string;
   /** Effective model: the requested one, or the configured default model. */
   model?: string;

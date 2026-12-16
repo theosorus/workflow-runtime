@@ -92,6 +92,10 @@ Raison : OpenCode donne accès à des tokens peu chers, idéal pour faire tourne
 
 2026-12-15. Les options propres au runtime vivent sous une seule clé de `agent()` : `agent(prompt, { ..., dw: { executor, permissions } })`. Les options de Claude Code gardent leur sens. Provisoire : à revoir avec la future spec (R3).
 
+## D20. Builder conversationnel dans le CLI
+
+2026-12-16. `dw builder` reçoit la discussion et le script courant à chaque tour. Le runtime confie la rédaction à un agent dédié, vérifie les propositions avec son analyseur et renvoie le message et le script au client. Le client garde la discussion et décide quand appliquer une proposition.
+
 Raison : une seule clé limite le risque de collision avec une future option de Claude Code (Q7).
 
 ## Reporté

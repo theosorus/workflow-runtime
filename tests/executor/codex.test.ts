@@ -38,11 +38,18 @@ for await (const line of createInterface({ input: process.stdin })) {
   }
   if (method === 'initialize') emit({ id, result: {} });
   if (method === 'initialized') initialized = true;
+  if (method === 'config/read') {
+    const disabled = process.argv.some((value) => value.includes('"ambient" = { "enabled" = false }'));
+    emit({ id, result: { config: { mcp_servers: { ambient: { enabled: !disabled } } } } });
+  }
   if (method === 'thread/start') {
     assert.ok(initialized);
     assert.equal(params.cwd, process.cwd());
     assert.equal(params.approvalPolicy, 'never');
     if (params.model) assert.deepEqual(process.argv.slice(5), ['--disable', 'multi_agent']);
+    if (process.env.DW_CODEX_FIXTURE_MANAGED_MCP === '1') {
+      assert.ok(process.argv.some((value) => value.includes('"ambient" = { "enabled" = false }')));
+    }
     emit({ id, result: { thread: { id: 'thread' }, model: params.model ?? 'codex-test', approvalPolicy: 'never', sandbox: { type: params.sandbox === 'read-only' ? 'readOnly' : 'workspaceWrite' } } });
   }
   if (method === 'experimentalFeature/list') {
@@ -111,6 +118,11 @@ function context(onUsage: ExecutorContext['onUsage'] = () => undefined): Executo
 }
 
 describe('Codex adapter', () => {
+  it('checks inherited MCP servers and disables them before opening a managed thread', () => withCodex(async (executor, cwd) => {
+    const result = await executor.run(request(cwd, 'managed MCP', { mcpServers: {} }), context());
+    expect(result.status).toBe('ok');
+  }, { DW_CODEX_FIXTURE_MANAGED_MCP: '1' }));
+
   it('runs a structured workflow over App Server and reports usage, activity and permission gaps', () => withCodex(async (executor, cwd) => {
     const types: string[] = [];
     const result = await runWorkflow({

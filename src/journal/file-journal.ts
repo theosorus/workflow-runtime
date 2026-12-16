@@ -222,6 +222,10 @@ export class FileJournal implements Journal {
     this.releaseLock = await acquireLock(this.runDir, this.runId);
     const state = parseJournal(await readFile(this.path), this.runId);
     const previous = state.generations.at(-1);
+    if (previous !== undefined && previous.simulated !== run.simulated) {
+      const hint = previous.simulated ? 'reprends la simulation avec --simulate' : 'lance une nouvelle simulation avec dw run --simulate';
+      throw new WorkflowError('JOURNAL_MODE_MISMATCH', `Le mode demandé diffère de celui du run « ${this.runId} ». Pour continuer, ${hint}.`);
+    }
     const crashedWriter = previous !== undefined && previous.status === undefined &&
       state.entries.some((call) => call.generation === previous.generation && call.canWrite && call.outcome === undefined);
     if (!this.acknowledgeUnconfirmed && (previous?.unconfirmed || crashedWriter)) {
@@ -270,6 +274,7 @@ export class FileJournal implements Journal {
       format: JOURNAL_FORMAT,
       runId: this.runId,
       ...(run.executionId === undefined ? {} : { executionId: run.executionId }),
+      ...(run.simulated === undefined ? {} : { simulated: run.simulated }),
       generation: this.generation,
       workflow: run.workflow,
       scriptHash: run.scriptHash,
