@@ -34,7 +34,7 @@ export interface StudioEditor {
 export interface StudioAgent {
   label: string;
   executor: string;
-  status: 'running' | 'ok' | 'cached' | 'skipped' | 'error';
+  status: 'running' | 'ok' | 'cached' | 'skipped' | 'error' | 'unfinished';
   output: number;
   model?: string;
   tool?: string;

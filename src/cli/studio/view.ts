@@ -56,6 +56,7 @@ const agentStates = {
   cached: ['↺', 'En cache', 'accent'],
   skipped: ['–', 'Ignoré', 'subtle'],
   error: ['×', 'Erreur', 'error'],
+  unfinished: ['!', 'Inachevé', 'warning'],
 } as const satisfies Record<StudioAgent['status'], readonly [string, string, Style]>;
 
 const executorNames = { fake: 'Simulation', opencode: 'OpenCode', 'claude-code': 'Claude Code', codex: 'Codex' } as const;

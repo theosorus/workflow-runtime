@@ -98,6 +98,18 @@ export class StudioRunFeed {
     this.run.state = record.status === 'completed' && partial ? 'partial' : record.status;
     if (record.runId) this.run.id = record.runId;
     if (record.usage) this.setUsage(record.usage);
+    if (record.agents) {
+      this.run.agents = record.agents.map((snapshot) => {
+        const agent = this.agent(snapshot);
+        agent.status = snapshot.status === 'running' ? 'unfinished' : snapshot.status;
+        agent.output = snapshot.usage.output;
+        agent.durationMs = snapshot.durationMs;
+        delete agent.tool;
+        if (snapshot.harness?.model) agent.model = snapshot.harness.model;
+        if (snapshot.error) agent.detail = snapshot.error.message;
+        return agent;
+      });
+    }
     if (record.error) this.run.error = `${record.error.code ?? 'Erreur'} · ${record.error.message}`;
     for (const issue of record.issues ?? []) this.log(`Branche ${issue.index + 1} · ${issue.error.message}`);
     if (Object.hasOwn(record, 'result')) this.run.result = record.result;
