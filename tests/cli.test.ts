@@ -16,6 +16,43 @@ function records(stdout: string): Record<string, unknown>[] {
 }
 
 describe('dw graph', () => {
+  it('shows the actual guard or binding without predicting how often a loop runs', async () => {
+    await withTempDir(async (dir) => {
+      const file = join(dir, 'controls.js');
+      await writeFile(file, script([
+        'for (const page of pages) { if (page?.visible) await agent("review"); }',
+        'for (let i = 0; i < limite; i += 2) await agent("test");',
+        'for (const [id, value] of items) await agent(value);',
+        'do { await agent("fix"); } while (!ready);',
+        'switch (mode) { case "court": await agent("brief"); break; default: await agent("full"); }',
+        'const a = actif ? await agent("yes") : null;',
+        'if (await agent("private question")) await agent("follow-up");',
+        'while (check()) await agent("again");',
+        'if (ok /* comment */ && other) await agent("check");',
+        'for (;;) { await agent("iteration"); break; }',
+        'throw new Error("analysis must not execute the script");',
+      ].join('\n')));
+      const result = await cli(['graph', file, '--json']);
+      expect(result.code).toBe(0);
+      const nodes = JSON.parse(result.stdout).nodes;
+      expect(nodes).toMatchObject([
+        { kind: 'loop', detail: 'Pour chaque page', children: [{ kind: 'condition', detail: 'page?.visible' }] },
+        { kind: 'loop', detail: 'i < limite' },
+        { kind: 'loop', detail: 'Pour chaque élément' },
+        { kind: 'loop', detail: '!ready' },
+        { kind: 'condition', detail: 'mode', children: [{ title: 'Cas "court"' }, { title: 'Par défaut' }] },
+        { kind: 'condition', detail: 'actif' },
+        { kind: 'agent', title: 'private question' },
+        { kind: 'condition' },
+        { kind: 'loop', detail: 'Répétitions selon le script' },
+        { kind: 'condition' },
+        { kind: 'loop', detail: 'Répétitions selon le script' },
+      ]);
+      expect(nodes[7]).not.toHaveProperty('detail');
+      expect(nodes[9]).not.toHaveProperty('detail');
+    });
+  });
+
   it('suggests optional scalar arguments in first-use order without running user code', async () => {
     await withTempDir(async (dir) => {
       const file = join(dir, 'params.js');

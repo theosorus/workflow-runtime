@@ -86,14 +86,18 @@ function collect(node: AnyNode | undefined, source: string): GraphNode[] {
       if (alternate) lanes.push(item(alternate, 'lane', 'Sinon', visit(alternate)));
       const test = visit(node['test'] as AnyNode);
       return lanes.some((lane) => lane.children.length > 0)
-        ? [...test, item(node, 'condition', 'Condition', lanes)] : test;
+        ? [...test, item(node, 'condition', 'Condition', lanes, expressionLabel(node['test'] as AnyNode, source))] : test;
     }
     case 'SwitchStatement': {
-      const lanes = (node['cases'] as AnyNode[]).map((branch, index) =>
-        item(branch, 'lane', branch['test'] ? `Cas ${index + 1}` : 'Par défaut', visit(branch)));
+      const discriminant = node['discriminant'] as AnyNode;
+      const lanes = (node['cases'] as AnyNode[]).map((branch, index) => {
+        const test = branch['test'] as AnyNode | null;
+        const title = test ? 'Cas ' + (expressionLabel(test, source) ?? String(index + 1)) : 'Par défaut';
+        return item(branch, 'lane', title, visit(branch));
+      });
       return lanes.some((lane) => lane.children.length > 0)
-        ? [...visit(node['discriminant'] as AnyNode), item(node, 'condition', 'Sélection', lanes)]
-        : visit(node['discriminant'] as AnyNode);
+        ? [...visit(discriminant), item(node, 'condition', 'Sélection', lanes, expressionLabel(discriminant, source))]
+        : visit(discriminant);
     }
     case 'ForStatement':
     case 'ForInStatement':
@@ -101,7 +105,7 @@ function collect(node: AnyNode | undefined, source: string): GraphNode[] {
     case 'WhileStatement':
     case 'DoWhileStatement': {
       const result = children();
-      return result.length ? [item(node, 'loop', 'Boucle', result, 'Répétitions selon le script')] : [];
+      return result.length ? [item(node, 'loop', 'Boucle', result, loopLabel(node, source))] : [];
     }
     case 'FunctionDeclaration': {
       const result = children();
@@ -111,6 +115,46 @@ function collect(node: AnyNode | undefined, source: string): GraphNode[] {
     default:
       return children();
   }
+}
+
+// Only quote a short, single-line expression. Conditions that call other
+// agents must not duplicate their prompts on the containing control node.
+function expressionLabel(node: AnyNode | null, source: string): string | undefined {
+  if (!node || node.end - node.start > 64) return undefined;
+  const text = source.slice(node.start, node.end);
+  if (/[\n\r\u2028\u2029]|\/[*/]/.test(text)) return undefined;
+  const pending = [node];
+  while (pending.length) {
+    const current = pending.pop()!;
+    switch (current.type) {
+      case 'Identifier':
+      case 'Literal':
+      case 'LogicalExpression':
+      case 'BinaryExpression':
+      case 'UnaryExpression':
+      case 'MemberExpression':
+      case 'ChainExpression':
+        pending.push(...scriptChildren(current));
+        break;
+      default: return undefined;
+    }
+  }
+  return text;
+}
+
+function loopLabel(node: AnyNode, source: string): string {
+  if (node.type === 'ForOfStatement' || node.type === 'ForInStatement') {
+    const left = node['left'] as AnyNode;
+    const binding = left.type === 'VariableDeclaration'
+      ? (left['declarations'] as AnyNode[])[0]?.['id'] as AnyNode | undefined
+      : left;
+    if (binding?.type === 'Identifier' && binding.end - binding.start <= 40) {
+      return 'Pour chaque ' + source.slice(binding.start, binding.end);
+    }
+    return node.type === 'ForInStatement' ? 'Pour chaque clé' : 'Pour chaque élément';
+  }
+  const test = expressionLabel(node['test'] as AnyNode | null, source);
+  return test ?? 'Répétitions selon le script';
 }
 
 function agent(node: AnyNode, prompt: AnyNode | undefined, options: AnyNode | undefined, source: string): GraphNode {
