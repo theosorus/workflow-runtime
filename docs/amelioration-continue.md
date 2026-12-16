@@ -42,4 +42,4 @@ Sous `.dw/improvement`, chaque cycle contient `report.json`, ses contrôles, l�
 node dist/cli.js inspect <runId> --journal-dir <dossier-du-cycle>/runs --results
 ```
 
-L’audit utilise les outils de lecture du harnais dans la copie Git. Le rapport vérifie également l’intégrité des fichiers suivis après le run et la reprise. Les rapports et journaux peuvent contenir des extraits du code.
+Le superviseur fournit un jeu borné d’extraits de la révision. Il privilégie les fichiers modifiés du périmètre, puis les fichiers signalés lors du cycle précédent. Le journal affiche les extraits transmis et l’activité observée pendant les attentes. Le rapport vérifie également l’intégrité des fichiers suivis après le run et la reprise. Les rapports et journaux peuvent contenir des extraits du code.

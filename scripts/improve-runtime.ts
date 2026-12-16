@@ -18,6 +18,12 @@ const scopes = {
   harnais: ['src/executor', 'tests/executor'],
   boucle: ['scripts/improve-runtime.ts', workflow, 'tests/runtime-improvement.test.ts'],
 } as const;
+const defaultEvidence = {
+  studio: ['src/cli/studio/run.ts', 'tests/studio-run.test.ts', 'src/cli/studio/form.ts'],
+  journal: ['src/journal/scheduler.ts', 'tests/journal/resume.test.ts', 'src/run.ts'],
+  harnais: ['src/executor/opencode.ts', 'tests/executor/opencode.test.ts', 'src/executor/authorization.ts'],
+  boucle: [workflow, 'scripts/improve-runtime.ts', 'tests/runtime-improvement.test.ts'],
+} as const;
 const executors = ['fake', 'opencode', 'claude-code', 'codex'] as const;
 type Focus = keyof typeof scopes;
 type Executor = (typeof executors)[number];
@@ -25,6 +31,7 @@ type Executor = (typeof executors)[number];
 interface Usage { input: number; output: number; costUsd?: number }
 interface Finding { file: string; line: number; title: string; impact: string; check: string }
 interface AnchoredFinding extends Finding { lane: string }
+interface Excerpt { file: string; firstLine: number; lastLine: number; code: string }
 interface Recommendation { decision: 'proposer' | 'observer'; reason: string; file: string; before: string; after: string; check: string }
 interface WorkflowResult {
   version: 1;
@@ -176,7 +183,6 @@ async function command(
   });
   try {
     const [code] = await Promise.all([closed, output, diagnostics]);
-    signal.throwIfAborted();
     if (failure) throw failure;
     if (timeout) log(`${label} a dépassé son délai.`);
     return { label, code: timeout ? 124 : code, durationMs: Math.round(performance.now() - start) };
@@ -260,6 +266,23 @@ async function anchorFindings(scope: SourceScope, result: WorkflowResult, report
       seen.add(key);
     }
   }
+}
+
+async function collectEvidence(scope: SourceScope, candidates: readonly string[]): Promise<Excerpt[]> {
+  const excerpts: Excerpt[] = [];
+  let remaining = 12_000;
+  for (const file of new Set(candidates)) {
+    if (remaining < 300 || excerpts.length >= 4) break;
+    const source = await localSource(scope, file);
+    if (source === undefined || !/\.(?:ts|js)$/.test(file)) continue;
+    const lines = source.slice(0, Math.min(6500, remaining)).split('\n');
+    if (source.length > Math.min(6500, remaining)) lines.pop();
+    const code = lines.join('\n');
+    if (code === '') continue;
+    excerpts.push({ file, firstLine: 1, lastLine: lines.length, code });
+    remaining -= code.length;
+  }
+  return excerpts;
 }
 
 async function preparePatch(scope: SourceScope, suggestion: Recommendation, scratch: string, reportDir: string): Promise<NonNullable<Report['candidate']>> {
@@ -364,6 +387,7 @@ async function cycle(options: Options, revision: string, artifacts: string, stat
       const check = await command(label, file, argv, snapshot, artifacts, signal, timeoutMs);
       report.checks.push(check);
       log(`${label} · code ${check.code} · ${check.durationMs} ms`);
+      signal.throwIfAborted();
       return check.code;
     };
     if (await checked('install', 'npm', ['ci', '--ignore-scripts', '--prefer-offline', '--no-audit', '--no-fund'], 180_000) !== 0) throw new Error('Installation échouée.');
@@ -374,8 +398,13 @@ async function cycle(options: Options, revision: string, artifacts: string, stat
     if (previous) report.previousRevision = previous.revision;
     const inputs = join(artifacts, 'input.json');
     const allowed = scopes[options.focus];
+    const sourceScope = { root: snapshot, tracked: new Set(tracked), allowed };
+    const changed = (await git(options.root, 'diff-tree', '--no-commit-id', '--name-only', '-r', '-z', revision)).split('\0').filter(Boolean);
+    const prior = previous?.findings.slice(0, 4) ?? [];
+    const excerpts = await collectEvidence(sourceScope, [...changed, ...prior.map(({ file }) => file), ...defaultEvidence[options.focus]]);
     const checks = report.checks.map(({ label, code }) => ({ label, code }));
-    await writeFile(inputs, JSON.stringify({ focus: options.focus, revision, paths: allowed, checks, previous: (previous?.findings ?? []).slice(0, 4) }, null, 2) + '\n', { mode: 0o600 });
+    await writeFile(inputs, JSON.stringify({ focus: options.focus, revision, paths: allowed, checks, previous: prior, excerpts }, null, 2) + '\n', { mode: 0o600 });
+    log(`Extraits soumis · ${excerpts.map(({ file, lastLine }) => `${file}:1–${lastLine}`).join(' · ')}`);
     const base = ['dist/cli.js', 'run', workflow, '--executor', options.executor, '--args', `@${inputs}`,
       '--journal-dir', join(artifacts, 'runs'), '--budget', String(options.budget), '--concurrency', '2',
       '--timeout-ms', '240000', '--events', '--fail-on-agent-error'];
@@ -391,8 +420,9 @@ async function cycle(options: Options, revision: string, artifacts: string, stat
       }
     };
     const first = await run('workflow', base);
+    if (first.final) report.run = summarize(first.final, first.peak, first.execution.durationMs);
+    signal.throwIfAborted();
     if (!first.final) throw new Error('Le flux du workflow ne contient aucun résultat terminal.');
-    report.run = summarize(first.final, first.peak, first.execution.durationMs);
     log(`activité maximale ${first.peak} agent(s) · ${first.final.usage?.output ?? 'inconnus'} jetons de sortie`);
     const result = first.final.result;
     if (result?.version !== 1 || result.revision !== revision || result.focus !== options.focus) {
@@ -400,7 +430,6 @@ async function cycle(options: Options, revision: string, artifacts: string, stat
     }
     report.snapshotUnchanged = start === await fingerprint(snapshot, tracked);
     if (!report.snapshotUnchanged) throw new Error('Les fichiers suivis ont changé dans la copie d’audit.');
-    const sourceScope = { root: snapshot, tracked: new Set(tracked), allowed };
     await anchorFindings(sourceScope, result, report);
     if (result.recommendation) report.candidate = await preparePatch(sourceScope, result.recommendation, scratch, artifacts);
     const agents = first.final.agents ?? [];
@@ -408,7 +437,10 @@ async function cycle(options: Options, revision: string, artifacts: string, stat
       && agents.length >= 2 && agents.every((agent) => agent.status === 'ok');
     if (options.replay && succeeded && first.final.runId) {
       const replay = await run('replay', [...base, '--resume', first.final.runId]);
-      if (!replay.final) throw new Error('La reprise ne contient aucun résultat terminal.');
+      if (!replay.final) {
+        signal.throwIfAborted();
+        throw new Error('La reprise ne contient aucun résultat terminal.');
+      }
       const { final } = replay;
       const matches = replay.execution.code === 0 && final.status === 'completed' && final.exitCode === 0
         && final.runId === first.final.runId && final.executionId !== first.final.executionId
@@ -416,6 +448,7 @@ async function cycle(options: Options, revision: string, artifacts: string, stat
         && (final.agents ?? []).every((agent) => agent.status === 'cached')
         && JSON.stringify(final.result) === JSON.stringify(result);
       report.replay = { ...summarize(final, replay.peak, replay.execution.durationMs), matches };
+      signal.throwIfAborted();
       report.snapshotUnchanged = start === await fingerprint(snapshot, tracked);
       if (!report.snapshotUnchanged) throw new Error('Les fichiers suivis ont changé à la reprise.');
       log(matches ? 'reprise identique · zéro jeton' : 'écart constaté à la reprise');
