@@ -166,6 +166,7 @@ async function command(
   const diagnostics = pipeline(child.stderr, createWriteStream(join(artifacts, `${label}.stderr.log`), { mode: 0o600 }))
     .catch((error: unknown) => { failure ??= error; stop(); });
   const lines = observe ? createInterface({ input: child.stdout, crlfDelay: Infinity }) : undefined;
+  lines?.on('error', (error: unknown) => { failure ??= error; stop(); });
   lines?.on('line', (line) => {
     try { observe?.(line); } catch (error) { failure ??= error; stop(); }
   });
@@ -298,24 +299,35 @@ async function preparePatch(scope: SourceScope, suggestion: Recommendation, scra
 
 function observeRun() {
   let final: FinalRecord | undefined;
-  let active = 0;
+  let lastEvent = Date.now();
   let peak = 0;
+  const active = new Map<string, string>();
+  const usage = new Map<string, number>();
   return {
     line(line: string) {
-      const event = JSON.parse(line) as { type: string; title?: string; call?: { label: string }; runId?: string };
+      const event = JSON.parse(line) as {
+        type: string; title?: string; call?: { callId: string; label: string }; runId?: string; usage?: Usage;
+      };
+      lastEvent = Date.now();
       if (event.type === 'run.start') log(`run ${event.runId}`);
       if (event.type === 'phase') log(event.title ?? 'Phase');
-      if (event.type === 'agent.start') {
-        active++;
-        peak = Math.max(peak, active);
-        log(`  → ${event.call?.label}`);
+      if (event.type === 'agent.start' && event.call) {
+        active.set(event.call.callId, event.call.label);
+        peak = Math.max(peak, active.size);
+        log(`  → ${event.call.label}`);
       }
-      if (event.type === 'agent.end' || event.type === 'agent.error') {
-        active = Math.max(0, active - 1);
-        log(`  ${event.type === 'agent.end' ? '✓' : '×'} ${event.call?.label}`);
+      if (event.call && event.usage) usage.set(event.call.callId, event.usage.output);
+      if ((event.type === 'agent.end' || event.type === 'agent.error') && event.call) {
+        active.delete(event.call.callId);
+        log(`  ${event.type === 'agent.end' ? '✓' : '×'} ${event.call.label}`);
       }
       if (event.type === 'agent.cached') log(`  ↺ ${event.call?.label}`);
       if (event.type === 'run.result') final = event as FinalRecord;
+    },
+    heartbeat() {
+      if (final) return;
+      const spent = [...usage.values()].reduce((total, tokens) => total + tokens, 0);
+      log(`En cours · ${active.size} agent(s) actif(s) · ${spent} jetons de sortie observés · dernier événement il y a ${Math.floor((Date.now() - lastEvent) / 1000)} s`);
     },
     finish() { return { final, peak }; },
   };
@@ -370,8 +382,13 @@ async function cycle(options: Options, revision: string, artifacts: string, stat
     if (options.model) base.push('--model', options.model);
     const run = async (label: string, args: string[]) => {
       const observer = observeRun();
-      const execution = await command(label, process.execPath, args, snapshot, artifacts, signal, 270_000, observer.line);
-      return { ...observer.finish(), execution };
+      const heartbeat = setInterval(observer.heartbeat, 20_000).unref();
+      try {
+        const execution = await command(label, process.execPath, args, snapshot, artifacts, signal, 270_000, observer.line);
+        return { ...observer.finish(), execution };
+      } finally {
+        clearInterval(heartbeat);
+      }
     };
     const first = await run('workflow', base);
     if (!first.final) throw new Error('Le flux du workflow ne contient aucun résultat terminal.');
