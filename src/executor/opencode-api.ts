@@ -49,6 +49,9 @@ export interface OpenCodeApi {
   }, signal?: AbortSignal): Promise<void>;
   abort(input: { sessionID: string; directory: string }, signal?: AbortSignal): Promise<boolean | void>;
   messages(input: { sessionID: string; directory: string }, signal?: AbortSignal): Promise<OpenCodeMessage[]>;
+  /** Newest page first, with a cursor that requests messages preceding that page. */
+  messagePage?(input: { sessionID: string; directory: string; before?: string }, signal?: AbortSignal):
+    Promise<{ messages: OpenCodeMessage[]; before?: string }>;
   /** One message: unlike messages(), works when the user message carries a json_schema format (opencode 1.18.31). */
   message(input: { sessionID: string; messageID: string; directory: string }, signal?: AbortSignal): Promise<OpenCodeMessage>;
   children(input: { sessionID: string; directory: string }, signal?: AbortSignal): Promise<Session[]>;
@@ -122,6 +125,11 @@ export function createSdkApi(client: OpencodeClient): OpenCodeApi {
     },
     async messages({ sessionID, directory }, signal) {
       return (await client.session.messages({ sessionID, directory }, requestOptions(signal))).data;
+    },
+    async messagePage({ sessionID, directory, before }, signal) {
+      const page = await client.session.messages({ sessionID, directory, limit: 1, ...(before === undefined ? {} : { before }) }, requestOptions(signal));
+      const cursor = page.response.headers.get('X-Next-Cursor');
+      return { messages: page.data, ...(cursor ? { before: cursor } : {}) };
     },
     async message({ sessionID, messageID, directory }, signal) {
       return (await client.session.message({ sessionID, messageID, directory }, requestOptions(signal))).data;

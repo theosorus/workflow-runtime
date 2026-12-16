@@ -233,10 +233,21 @@ export class FakeOpenCode implements OpenCodeApi {
     return messages;
   }
 
-  readonly singleReads: string[] = [];
+  readonly pageReads: Array<string | undefined> = [];
+
+  async messagePage(input: { sessionID: string; before?: string }): Promise<{ messages: OpenCodeMessage[]; before?: string }> {
+    this.pageReads.push(input.before);
+    const messages = this.sessions.get(input.sessionID)?.messages ?? [];
+    const boundary = input.before === undefined ? messages.length : messages.findIndex((message) => message.info.id === input.before);
+    const message = messages[boundary - 1];
+    if (!message) return { messages: [] };
+    if (this.formatListingBug && boundary === 1 && message.info.role === 'user' && message.info.format?.type === 'json_schema') {
+      throw new Error('Expected OutputFormatJsonSchema, got {"type":"json_schema"}');
+    }
+    return { messages: [message], ...(boundary > 1 ? { before: message.info.id } : {}) };
+  }
 
   async message(input: { sessionID: string; messageID: string }): Promise<OpenCodeMessage> {
-    this.singleReads.push(input.messageID);
     const found = this.sessions.get(input.sessionID)?.messages.find((m) => m.info.id === input.messageID);
     if (!found) throw new Error('message not found');
     return found;

@@ -241,7 +241,7 @@ export function parseOpenCodeModel(model: string): { providerID: string; modelID
 
 export class OpenCodeExecutor implements Executor {
   readonly id: string;
-  readonly protocolVersion = '3';
+  readonly protocolVersion = '4';
   readonly capabilities: ExecutorCapabilities = OPENCODE_CAPABILITIES;
   private readonly options: OpenCodeExecutorOptions;
   private hubPromise: Promise<OpenCodeHub> | undefined;
@@ -547,8 +547,6 @@ class SessionWatcher {
   root = '';
   readonly sessions = new Set<string>();
   private readonly usageByMessage = new Map<string, { usage: Usage; completed: boolean; model: string }>();
-  /** Assistant messages of the root session, as the events announced them. */
-  private readonly rootAssistants = new Set<string>();
   private readonly reported = new Set<string>();
   private readonly pendingReplies = new Set<string>();
   private readonly completedReplies = new Set<string>();
@@ -568,7 +566,6 @@ class SessionWatcher {
       case 'message.updated': {
         const info = payload.properties.info;
         if (info.role !== 'assistant') return;
-        if (sessionID === this.root) this.rootAssistants.add(info.id);
         this.recordUsage(sessionID, info);
         this.ctx.onUsage(this.streamedUsage());
         return;
@@ -713,9 +710,10 @@ class SessionWatcher {
       }
       let messages: OpenCodeMessage[];
       try {
-        messages = await this.readSession(signal);
+        messages = await this.readSession(this.root, signal);
         const last = messages.at(-1)?.info;
-        if (last?.role === 'assistant' && last.time.completed !== undefined) {
+        if (last?.role === 'assistant' && last.time.completed !== undefined &&
+          (last.error !== undefined || (last.finish !== 'tool-calls' && last.finish !== 'unknown'))) {
           await this.discoverSessions(signal);
           if (this.sessions.size === 1 || (await this.runningSessions(signal)).length === 0) return { messages };
           idleChecks = 0;
@@ -733,26 +731,45 @@ class SessionWatcher {
     }
   }
 
-  /**
-   * Messages of the root session. opencode 1.18.31 cannot list a session
-   * whose user message carries a json_schema format (it fails to encode
-   * its own response: "Expected OutputFormatJsonSchema"); the assistant
-   * messages the events announced are then read one by one.
-   */
-  private async readSession(signal: AbortSignal): Promise<OpenCodeMessage[]> {
+  private async readSession(sessionID: string, signal: AbortSignal): Promise<OpenCodeMessage[]> {
     const api = this.hub.api;
+    const input = { sessionID, directory: this.directory };
     try {
-      return await this.hub.request((requestSignal) => api.messages({ sessionID: this.root, directory: this.directory }, requestSignal), signal);
+      return await this.hub.request((requestSignal) => api.messages(input, requestSignal), signal);
     } catch (error) {
       signal.throwIfAborted();
-      if (this.rootAssistants.size === 0) throw error;
-      const ids = [...this.rootAssistants].sort();
-      const out: OpenCodeMessage[] = [];
-      for (const messageID of ids) out.push(await this.hub.request(
-        (requestSignal) => api.message({ sessionID: this.root, messageID, directory: this.directory }, requestSignal), signal,
-      ));
-      return out;
+      if (!api.messagePage) throw error;
+      return this.readMessagePages(input, api.messagePage.bind(api), signal);
     }
+  }
+
+  /** OpenCode 1.18.31 serializes paginated responses with a cursor without the full-list encoder. */
+  private async readMessagePages(
+    input: { sessionID: string; directory: string },
+    getPage: NonNullable<OpenCodeApi['messagePage']>,
+    signal: AbortSignal,
+  ): Promise<OpenCodeMessage[]> {
+    const pages: OpenCodeMessage[][] = [];
+    const cursors = new Set<string>();
+    let before: string | undefined;
+    for (;;) {
+      try {
+        const page = await this.hub.request((requestSignal) => getPage({ ...input, ...(before === undefined ? {} : { before }) }, requestSignal), signal);
+        pages.push(page.messages);
+        if (page.before === undefined) break;
+        if (cursors.has(page.before)) throw new Error('OpenCode repeated a message cursor');
+        cursors.add(page.before);
+        before = page.before;
+      } catch (error) {
+        signal.throwIfAborted();
+        // An authoritative latest page is required for completion. The last,
+        // cursorless page can still hit the old encoder on the original user message.
+        if (pages.length === 0) throw error;
+        if (!errorInfo(error).message.includes('Expected OutputFormatJsonSchema')) this.reportIncompleteUsage();
+        break;
+      }
+    }
+    return pages.reverse().flat();
   }
 
   private sleep(ms: number, signal: AbortSignal): Promise<void> {
@@ -855,9 +872,7 @@ class SessionWatcher {
         break;
       }
       try {
-        const messages = sessionID === this.root
-          ? await this.readSession(signal)
-          : await this.hub.request((requestSignal) => this.hub.api.messages({ sessionID, directory: this.directory }, requestSignal), signal);
+        const messages = await this.readSession(sessionID, signal);
         for (const { info } of messages) {
           if (info.role === 'assistant') this.recordUsage(sessionID, info);
         }

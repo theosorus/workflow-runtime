@@ -176,22 +176,35 @@ describe('OpenCode adapter: one agent', () => {
     const result = await executor.run(request({ schema }), context().ctx);
     expect(result.structured).toEqual({ answer: 'pong' });
     expect(fake.prompts[0]?.format).toEqual({ type: 'json_schema', schema, retryCount: 4 });
-    // The listing fails as on opencode 1.18.31: the assistant message was read on its own.
-    expect(fake.singleReads.length).toBeGreaterThan(0);
+    expect(fake.pageReads.length).toBeGreaterThan(0);
   });
 
-  it('cannot finish a structured call when neither the listing nor the events work', async () => {
+  it('recovers the final structured answer and usage after losing the last assistant event', async () => {
     const { executor } = setup((fake) => {
-      fake.streamEvents = false;
       fake.behavior = (turn) => {
-        turn.busy();
+        turn.assistant({ text: 'working', tokens: { output: 5 } });
+        fake.streamEvents = false;
+        turn.assistant({ structured: { answer: 'pong' }, tokens: { output: 12 } });
+        turn.idle();
+      };
+    });
+    const result = await executor.run(request({ schema: { type: 'object' } }), context().ctx);
+    expect(result).toMatchObject({ status: 'ok', structured: { answer: 'pong' }, usage: { output: 17 } });
+  });
+
+  it('fails explicitly when the latest persisted message cannot be read', async () => {
+    const { executor } = setup((fake) => {
+      fake.messagePage = async () => { throw new Error('cannot read newest message page'); };
+      fake.behavior = (turn) => {
+        turn.assistant({ text: 'working', tokens: { output: 5 } });
+        fake.streamEvents = false;
         turn.assistant({ structured: { answer: 'pong' } });
         turn.idle();
       };
     });
     const result = await executor.run(request({ schema: { type: 'object', properties: {} } }), context().ctx);
     expect(result.error).toMatchObject({ code: 'HARNESS' });
-    expect(result.error?.message).toContain('OutputFormatJsonSchema');
+    expect(result.error?.message).toContain('cannot read newest message page');
   });
 
   it('passes a provider/model and maps effort to a variant of that model', async () => {
@@ -373,9 +386,14 @@ describe('OpenCode adapter: one agent', () => {
   it('preserves observed child usage when final session messages cannot be read', async () => {
     const { executor } = setup((fake) => {
       const messages = fake.messages.bind(fake);
+      const messagePage = fake.messagePage.bind(fake);
       fake.messages = async (input) => {
         if (fake.sessions.get(input.sessionID)?.parentID) throw new Error('temporarily unavailable');
         return messages(input);
+      };
+      fake.messagePage = async (input) => {
+        if (fake.sessions.get(input.sessionID)?.parentID) throw new Error('temporarily unavailable');
+        return messagePage(input);
       };
       fake.behavior = (turn) => {
         new Turn(fake, turn.child(), turn.input).assistant({ tokens: { output: 8 } });

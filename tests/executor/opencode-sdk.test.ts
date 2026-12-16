@@ -87,6 +87,16 @@ describe('OpenCode SDK wiring (@opencode-ai/sdk v2 client)', () => {
     await expect(api.createSession({ directory: '/w', title: 't', permission: [] })).rejects.toThrow('bad');
   });
 
+  it('passes the opaque message pagination cursor through the SDK', async () => {
+    const message = { info: { role: 'assistant', id: 'msg_1' }, parts: [] };
+    const { api, seen } = recordingClient({
+      'GET /session/ses_1/message': () => Response.json([message], { headers: { 'X-Next-Cursor': 'older+cursor=' } }),
+    });
+    expect(await api.messagePage?.({ sessionID: 'ses_1', directory: '/w', before: 'current+cursor=' }))
+      .toEqual({ messages: [message], before: 'older+cursor=' });
+    expect(seen[0]?.query).toEqual({ directory: '/w', limit: '1', before: 'current+cursor=' });
+  });
+
   it('passes an abort signal through to the actual SDK request', async () => {
     const controller = new AbortController();
     let fetchStarted!: (signal: AbortSignal) => void;
