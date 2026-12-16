@@ -69,6 +69,12 @@ function collect(node: AnyNode | undefined, source: string): GraphNode[] {
         case 'workflow':
           return [...args.flatMap(visit), item(node, 'workflow', 'Sous-workflow', [], literalText(first))];
         case 'parallel': {
+          const mapped = mappedBranch(first);
+          if (mapped) {
+            const preparation = [...mapped.prepare, ...args.slice(1)].flatMap(visit);
+            const branch = item(mapped.thunk, 'lane', 'Pour chaque élément', visit(mapped.thunk));
+            return [...preparation, item(node, 'parallel', 'Parallèle', [branch], 'Une branche par élément')];
+          }
           if (first?.type !== 'ArrayExpression') return [...args.flatMap(visit), item(node, 'parallel', 'Parallèle', [], 'Branches calculées à l’exécution')];
           const lanes = (first['elements'] as Array<AnyNode | null>).flatMap((element, index) => element
             ? [item(element, 'lane', `Branche ${index + 1}`, visit(element))]
@@ -120,6 +126,20 @@ function collect(node: AnyNode | undefined, source: string): GraphNode[] {
   }
 }
 
+/** For parallel(items.map(item => () => agent(...))), keep the branch
+ * inside parallel, once, even if items is known today. Calls needed to
+ * obtain the collection still precede the fork. */
+function mappedBranch(node: AnyNode | undefined): { prepare: AnyNode[]; thunk: AnyNode } | undefined {
+  if (node?.type !== 'CallExpression') return undefined;
+  const member = node['callee'] as AnyNode;
+  if (member.type !== 'MemberExpression' || member['computed'] || (member['property'] as AnyNode)['name'] !== 'map') return undefined;
+  const [mapper, ...args] = node['arguments'] as AnyNode[];
+  if (mapper?.type !== 'ArrowFunctionExpression' || mapper['async']) return undefined;
+  const thunk = mapper['body'] as AnyNode;
+  if (thunk.type !== 'ArrowFunctionExpression' && thunk.type !== 'FunctionExpression') return undefined;
+  return { prepare: [member, ...args, ...(mapper['params'] as AnyNode[])], thunk };
+}
+
 // Only quote a short, single-line expression. Conditions that call other
 // agents must not duplicate their prompts on the containing control node.
 function expressionLabel(node: AnyNode | null, source: string): string | undefined {
@@ -130,6 +150,9 @@ function expressionLabel(node: AnyNode | null, source: string): string | undefin
   while (pending.length) {
     const current = pending.pop()!;
     switch (current.type) {
+      case 'CallExpression':
+        if (source.slice(current.start, current.end) !== 'budget.remaining()') return undefined;
+        break;
       case 'Identifier':
       case 'Literal':
       case 'LogicalExpression':
@@ -178,7 +201,9 @@ function agent(node: AnyNode, prompt: AnyNode | undefined, options: AnyNode | un
       ? prompt === undefined || spread ? {} : { options: optionsInsertion(node, prompt, source) }
       : spread ? {} : { options: range(options) }),
   };
-  const title = label || literalText(prompt)?.trim().split(/\s+/).slice(0, 6).join(' ') || 'Agent';
+  const intro = literalText(prompt) ?? (preview?.[0] && 'text' in preview[0] ? preview[0].text : undefined);
+  const title = label || intro?.trim().split(/\s+/).slice(0, 6).join(' ') ||
+    (property(options, 'label') ? 'Agent · nom calculé' : 'Agent');
   return { ...item(node, 'agent', title), agent: settings };
 }
 

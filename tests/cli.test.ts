@@ -16,6 +16,32 @@ function records(stdout: string): Record<string, unknown>[] {
 }
 
 describe('dw graph', () => {
+  it('keeps the deferred branch of a mapped parallel call inside the fork exactly once', async () => {
+    await withTempDir(async (dir) => {
+      const file = join(dir, 'mapped.js');
+      await writeFile(file, script([
+        'const input = [];',
+        'await parallel((await agent("Liste")).map(({ label }) => () => agent(label, { label })));',
+        'await parallel(input.map(x => async () => { phase("Revue"); await agent("Étudier " + x); }));',
+        'await parallel(input.map(x => agent("Appel immédiat")));',
+        'if (input.length && budget.remaining() > 0) await agent("Synthèse");',
+      ].join('\n')));
+      const result = await cli(['graph', file, '--json']);
+      expect(result.code).toBe(0);
+      const nodes = JSON.parse(result.stdout).nodes;
+      expect(nodes).toMatchObject([
+        { kind: 'agent', title: 'Liste' },
+        { kind: 'parallel', detail: 'Une branche par élément', children: [
+          { kind: 'lane', title: 'Pour chaque élément', children: [{ kind: 'agent', title: 'Agent · nom calculé' }] },
+        ] },
+        { kind: 'parallel', children: [{ kind: 'lane', children: [{ kind: 'phase' }, { kind: 'agent', title: 'Étudier' }] }] },
+        { kind: 'agent', title: 'Appel immédiat' },
+        { kind: 'parallel', children: [] },
+        { kind: 'condition', detail: 'input.length && budget.remaining() > 0' },
+      ]);
+    });
+  });
+
   it('separates the display text of a computed prompt from opaque UTF-16 expressions', async () => {
     await withTempDir(async (dir) => {
       const file = join(dir, 'prompts.js');
