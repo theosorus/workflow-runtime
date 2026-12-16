@@ -23,6 +23,7 @@ import { OpenCodeExecutor } from './executor/opencode.js';
 import type { Executor } from './executor/types.js';
 import { inspectWorkflowRun } from './journal/inspect.js';
 import { RunFailedError, runWorkflow } from './run.js';
+import { describeWorkflowGraph } from './script/graph.js';
 
 export interface CliIo {
   /** May return a promise to hold further writes until the destination is ready. */
@@ -49,6 +50,7 @@ const commandFlags: Record<Command, readonly string[]> = {
   inspect: ['journal-dir', 'results'],
   runs: ['journal-dir', 'limit'],
   check: [],
+  graph: [],
   init: [],
 };
 
@@ -244,7 +246,7 @@ function outputFormat(values: Values, interactive: boolean): OutputFormat {
 }
 
 async function auxiliary(
-  command: 'init' | 'check' | 'runs' | 'inspect',
+  command: 'init' | 'check' | 'graph' | 'runs' | 'inspect',
   argument: string | undefined,
   values: Values,
   { io, paint, format }: { io: CliIo; paint: Paint; format: 'human' | 'json' },
@@ -288,6 +290,11 @@ async function auxiliary(
         const limit = positiveInteger(values.limit, '--limit') ?? 15;
         const entries = await listWorkflowRuns(journalDir, limit);
         await send({ version: 1, runs: entries }, () => renderHistory(entries, journalDir, paint));
+        break;
+      }
+      case 'graph': {
+        const graph = await describeWorkflowGraph(argument!);
+        await send(graph, () => `${JSON.stringify(graph, null, 2)}\n`);
         break;
       }
       case 'inspect': {

@@ -92,6 +92,8 @@ En NDJSON, chaque ligne porte `version: 1`. La paire `(executionId, seq)` permet
 
 Le client doit lire stdout pendant le run. Si la file d’événements non livrés dépasse 1 Mio, le CLI demande l’arrêt du run et signale `EVENT_OUTPUT_FAILED` sur le flux où il peut encore écrire.
 
+`dw graph workflow.js --json` valide le script et renvoie un graphe statique sans lancer le workflow. La réponse `version: 1` contient `meta`, les `nodes` et leurs `children`. Les nœuds repèrent les appels directs et les structures de contrôle visibles dans le code. Les appels indirects, les conditions et le nombre d’itérations se précisent pendant le run. Les plages `agent.prompt` et `agent.options` utilisent des offsets UTF-16 dans le script. `agent.options.insert` indique qu’un deuxième argument peut être ajouté à cet emplacement.
+
 `--fail-on-agent-error` donne un code de sortie 1 si un agent ou une branche a échoué et conserve le résultat partiel. Le statut du runtime peut être `completed` si le script a rendu un résultat malgré cet échec. Le tableau `issues` donne les erreurs des branches sous une forme structurée.
 
 Le CLI encode les résultats en JSON et les dates valides au format ISO. Un résultat qui contient un cycle, une `Map`, un `Set` ou un `BigInt` échoue avec le code `OUTPUT_NOT_SERIALIZABLE`, avant la clôture du journal.

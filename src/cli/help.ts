@@ -5,6 +5,7 @@ const commands = {
   demo: ['dw demo', 'Explorer un workflow simulé de bout en bout'],
   init: ['dw init [script]', 'Créer un premier script, par défaut workflow.js'],
   check: ['dw check <script>', 'Vérifier le script et lire ses métadonnées'],
+  graph: ['dw graph <script>', 'Lire la structure statique du script sans l’exécuter'],
   run: ['dw run <script>', 'Lancer et suivre un workflow'],
   runs: ['dw runs', 'Retrouver ses exécutions journalisées'],
   inspect: ['dw inspect <runId>', 'Consulter les générations, agents et résultats'],

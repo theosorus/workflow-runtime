@@ -24,7 +24,7 @@ export interface LoadScriptOptions {
   path?: string;
 }
 
-type AnyNode = Node & Record<string, unknown>;
+export type AnyNode = Node & Record<string, unknown>;
 
 /**
  * Parses a workflow script and checks it before any agent can run: pure
@@ -32,6 +32,10 @@ type AnyNode = Node & Record<string, unknown>;
  * reported at once in a ScriptLoadError.
  */
 export function loadScript(source: string, options: LoadScriptOptions = {}): LoadedScript {
+  return analyzeScript(source, options).script;
+}
+
+function analyzeScript(source: string, options: LoadScriptOptions): { script: LoadedScript; program: Program } {
   const filename = options.filename ?? (options.path ? basename(options.path) : 'workflow.js');
   if (typeof source !== 'string') {
     throw new ScriptLoadError(filename, [{ code: 'SCRIPT_SYNTAX', message: 'the script must be a string' }]);
@@ -109,16 +113,20 @@ export function loadScript(source: string, options: LoadScriptOptions = {}): Loa
     throw new ScriptLoadError(filename, issues.length > 0 ? issues : [{ code: 'META_INVALID', message: 'invalid meta' }]);
   }
 
-  return {
+  return { program, script: {
     meta,
     body: buildBody(source, metaExport),
     source,
     filename,
     ...(options.path ? { path: options.path } : {}),
-  };
+  } };
 }
 
 export async function loadScriptFile(path: string): Promise<LoadedScript> {
+  return (await analyzeScriptFile(path)).script;
+}
+
+export async function analyzeScriptFile(path: string): Promise<{ script: LoadedScript; program: Program }> {
   const absolute = resolve(path);
   let source: string;
   try {
@@ -126,7 +134,7 @@ export async function loadScriptFile(path: string): Promise<LoadedScript> {
   } catch (error) {
     throw new WorkflowError('WORKFLOW_NOT_FOUND', `workflow script file not found: ${absolute}`, { cause: error });
   }
-  return loadScript(source, { path: absolute, filename: absolute });
+  return analyzeScript(source, { path: absolute, filename: absolute });
 }
 
 /**
@@ -194,19 +202,13 @@ function walk(root: AnyNode, visit: (node: AnyNode) => void): void {
   while (stack.length > 0) {
     const node = stack.pop() as AnyNode;
     visit(node);
-    for (const key of Object.keys(node)) {
-      if (key === 'loc' || key === 'type' || key === 'start' || key === 'end' || key === 'range') continue;
-      const value = node[key];
-      if (Array.isArray(value)) {
-        for (let i = value.length - 1; i >= 0; i--) {
-          const child = value[i] as unknown;
-          if (isNode(child)) stack.push(child);
-        }
-      } else if (isNode(value)) {
-        stack.push(value);
-      }
-    }
+    for (const child of scriptChildren(node).reverse()) stack.push(child);
   }
+}
+
+export function scriptChildren(node: AnyNode): AnyNode[] {
+  return Object.values(node).flatMap((value: unknown) => Array.isArray(value)
+    ? value.filter(isNode) : isNode(value) ? [value] : []);
 }
 
 function isNode(value: unknown): value is AnyNode {

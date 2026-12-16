@@ -15,6 +15,39 @@ function records(stdout: string): Record<string, unknown>[] {
   return stdout.trim().split('\n').map((line) => JSON.parse(line) as Record<string, unknown>);
 }
 
+describe('dw graph', () => {
+  it('describes branches and UTF-16 edits without executing the script', async () => {
+    await withTempDir(async (dir) => {
+      const file = join(dir, 'wf.js');
+      const source = script(`
+        phase('🌿 préparation');
+        await parallel([
+          () => agent(('relire'), /* virgule : , */),
+          () => agent(\`tester\`, { label: 'Tests', model: 'm', dw: { executor: 'codex' } }),
+        ]);
+        for (const x of args?.values ?? []) await agent(String(x));
+        throw new Error('this script must not run');
+      `);
+      await writeFile(file, source);
+      const { code, stdout } = await cli(['graph', file, '--format', 'json']);
+      expect(code).toBe(0);
+      const graph = JSON.parse(stdout);
+      expect(graph.version).toBe(1);
+      expect(graph.nodes.map((node: { kind: string }) => node.kind)).toEqual(['phase', 'parallel', 'loop']);
+      const [read, tests] = graph.nodes[1].children.map((lane: { children: unknown[] }) => lane.children[0]);
+      expect(tests.agent).toMatchObject({ label: 'Tests', model: 'm', executor: 'codex', prompt: { text: 'tester' } });
+      const { prompt, options } = read.agent;
+      expect(source.slice(prompt.start, prompt.end)).toBe("'relire'");
+      expect(options).toMatchObject({ insert: true, end: options.start });
+      expect(source[options.start]).toBe(',');
+      const edited = source.slice(0, options.start) + ', { label: "Lecture" }' + source.slice(options.end);
+      await writeFile(file, edited);
+      const result = await cli(['graph', file, '--json']);
+      expect(JSON.parse(result.stdout).nodes[1].children[0].children[0].title).toBe('Lecture');
+    });
+  });
+});
+
 describe('dw run', () => {
   it('runs a script on the fake executor and prints the run as JSON', async () => {
     await withTempDir(async (dir) => {
