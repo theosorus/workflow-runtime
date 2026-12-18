@@ -83,6 +83,8 @@ export interface RunSettings {
   concurrency: number;
   maxAgents: number;
   budget: number | null;
+  /** Default silence before an agent attempt is restarted (agent({stallMs}) overrides it). */
+  stallMs: number;
   cwd: string;
   worktreeRevision?: string;
   workflows: Record<string, WorkflowSource>;
@@ -107,6 +109,7 @@ export class RunContext {
   readonly scopes = new ScopeTracker();
   readonly maxAgents: number;
   readonly budgetTotal: number | null;
+  readonly stallMs: number;
   readonly cwd: string;
   readonly workflows: Record<string, WorkflowSource>;
   readonly knownExecutors: readonly string[] | undefined;
@@ -146,6 +149,7 @@ export class RunContext {
     this.semaphore = new Semaphore(settings.concurrency);
     this.maxAgents = settings.maxAgents;
     this.budgetTotal = settings.budget;
+    this.stallMs = settings.stallMs;
     this.cwd = settings.cwd;
     this.worktrees = new WorktreeManager(settings.worktreeRevision);
     this.workflows = settings.workflows;

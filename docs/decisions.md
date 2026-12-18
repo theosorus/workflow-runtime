@@ -120,6 +120,16 @@ Raison : une seule clé limite le risque de collision avec une future option de 
 
 Raison : un Builder réel a écrit `dw: { harness: "codex" }` pour « que des harnais Codex ». Le mot vient de nos propres docs. Le script passait l’analyse et l’aperçu, puis trois runs ont échoué sans lancer d’agent et sans laisser la cause dans le journal.
 
+## D22. Pas de limite de durée par défaut, relance des agents silencieux
+
+2026-12-18.
+
+- Un run n’a plus de limite de durée par défaut. `--timeout-ms` en fixe une si besoin.
+- Un agent dont la tentative ne transmet plus rien pendant `stallMs` repart du même prompt, cinq fois au plus. Le temps passé dans ses propres outils et l’attente d’une limite d’usage ne comptent pas. Après six tentatives silencieuses, l’appel échoue avec `AGENT_STALLED`. C’est le comportement documenté de Claude Code.
+- `stallMs` vaut 20 minutes par défaut. `--stall-ms` le change pour tout le run, `agent({ stallMs })` pour un appel. Claude Code ne publie pas sa valeur par défaut ; 20 minutes est le seuil de silence d’Agensh (`skills/library/silence_watchdog.py`).
+
+Raison : un workflow réel d’internationalisation (OpenCode, Mistral) a été arrêté au bout de 30 minutes alors que ses deux agents d’implémentation travaillaient encore. La limite globale coupait un run sain et ne protégeait pas mieux qu’une détection de silence contre un harnais bloqué. Claude Code ne limite pas la durée d’un run.
+
 ## Reporté
 
 - R1. Decision model (savoir si un workflow est pertinent pour une tâche) : second temps.

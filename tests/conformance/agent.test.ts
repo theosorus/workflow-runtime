@@ -44,8 +44,8 @@ describe('agent() without schema', () => {
     expect(executor.calls[0]?.request.model).toBeUndefined();
   });
 
-  it('ignores unknown Claude Code options such as stallMs', async () => {
-    const result = await run("return await agent('x', { stallMs: 1000, somethingNew: true })");
+  it('accepts stallMs and ignores unknown options', async () => {
+    const result = await run("return await agent('x', { stallMs: 'soon', somethingNew: true })");
     expect(result.result).toBe('fake: x');
   });
 

@@ -420,6 +420,7 @@ async function attemptLoop(call: PreparedCall, cwd: string, usage: Usage, progre
   const firstPrompt = schema && !native ? structuredOutputPrompt(call.profile.prompt, schema.schema) : call.profile.prompt;
   let prompt = firstPrompt;
   let failures = 0;
+  let stalls = 0;
   let sendSchema = schema !== undefined;
 
   for (let attempt = 1; ; attempt++) {
@@ -440,7 +441,7 @@ async function attemptLoop(call: PreparedCall, cwd: string, usage: Usage, progre
       ...(options.agentType === undefined ? {} : { agentType: options.agentType }),
       ...(call.ref.phase === undefined ? {} : { phase: call.ref.phase }),
     };
-    const result = await runAttempt(call, request, attempt, usage);
+    const { result, stalledAfter } = await runAttempt(call, request, attempt, usage);
     if (result.model !== undefined || result.session !== undefined || result.observedModels !== undefined) {
       progress.harness = {
         ...(result.model === undefined ? {} : { model: result.model }),
@@ -455,6 +456,29 @@ async function attemptLoop(call: PreparedCall, cwd: string, usage: Usage, progre
       const message = result.error?.message ?? 'the harness did not confirm the agent stopped';
       run.noteUnconfirmedStop(message, call.canWrite);
       return { status: 'error', thrown: true, error: { name: 'AgentError', message, code, kind: 'Error' } };
+    }
+    if (result.status === 'error' && stalledAfter !== undefined && !run.signal.aborted) {
+      // As in Claude Code: the attempt starts over from the same prompt, at
+      // most five times; files it already changed stay changed.
+      stalls++;
+      if (stalls > MAX_STALL_RESTARTS) {
+        const message = `agent stalled on all ${MAX_STALL_RESTARTS + 1} attempts`;
+        return { status: 'error', thrown: true, error: { name: 'AgentError', message, code: STALLED_ERROR_CODE, kind: 'Error' } };
+      }
+      if (!run.stopped) {
+        run.events.emit({
+          type: 'agent.activity',
+          call: call.ref,
+          attempt,
+          activity: {
+            kind: 'notice',
+            level: 'warning',
+            code: STALLED_ERROR_CODE,
+            message: `no output for ${describeDelay(stalledAfter)}: restarting from the same prompt (restart ${stalls} of ${MAX_STALL_RESTARTS})`,
+          },
+        });
+      }
+      continue;
     }
     if (result.status === 'error' && code === 'OUTPUT_SCHEMA_REJECTED' && !native && sendSchema && !run.signal.aborted) {
       // The prompt already contains the schema. Keep validating it locally and
@@ -531,8 +555,16 @@ async function attemptLoop(call: PreparedCall, cwd: string, usage: Usage, progre
  * result then replaces it. Activity and usage reported after run() returned
  * are ignored.
  */
-async function runAttempt(call: PreparedCall, request: AgentRequest, attempt: number, usage: Usage): Promise<AgentResult> {
+async function runAttempt(
+  call: PreparedCall,
+  request: AgentRequest,
+  attempt: number,
+  usage: Usage,
+): Promise<{ result: AgentResult; stalledAfter?: number }> {
   const { run, executor } = call;
+  const stallMs = call.options.stallMs ?? run.stallMs;
+  const stall = new AbortController();
+  const watch = new StallWatch(stallMs, () => stall.abort(new WorkflowError(STALLED_ERROR_CODE, `no output for ${stallMs} ms`)));
   let open = true;
   let reported = emptyUsage();
   const apply = (delta: Usage) => {
@@ -547,24 +579,106 @@ async function runAttempt(call: PreparedCall, request: AgentRequest, attempt: nu
     onActivity(activity) {
       if (!open || run.stopped) return;
       const clean = sanitizeActivity(activity);
-      if (clean) run.events.emit({ type: 'agent.activity', call: call.ref, attempt, activity: clean });
+      if (!clean) return;
+      watch.observe(clean);
+      run.events.emit({ type: 'agent.activity', call: call.ref, attempt, activity: clean });
     },
     onUsage(cumulative) {
       if (!open) return;
+      watch.touch();
       const next = normalizeUsage(cumulative);
       apply(subtractUsage(next, reported));
       reported = next;
       if (!run.stopped) run.events.emit({ type: 'agent.usage', call: call.ref, attempt, usage: { ...usage } });
     },
   };
-  const result = await callExecutor(executor, request, ctx);
+  let result: AgentResult;
+  try {
+    result = await callExecutor(executor, { ...request, signal: AbortSignal.any([request.signal, stall.signal]) }, ctx);
+  } finally {
+    watch.stop();
+  }
   open = false;
   if (result.usage !== undefined) {
     const final = normalizeUsage(result.usage);
     if (final.costUsd === undefined && reported.costUsd !== undefined) final.costUsd = reported.costUsd;
     apply(subtractUsage(final, reported));
   }
-  return result;
+  return watch.fired ? { result, stalledAfter: stallMs } : { result };
+}
+
+/**
+ * Notices when an attempt stops producing anything for `ms`, as Claude Code
+ * does before it restarts an agent. Time spent in the agent's own tool calls,
+ * or waiting for a usage limit to reset, does not count.
+ */
+class StallWatch {
+  fired = false;
+  private last = Date.now();
+  private timer: ReturnType<typeof setTimeout> | undefined;
+  private stopped = false;
+  private readonly tools = new Set<string>();
+  private waitingForLimit = false;
+
+  constructor(private readonly ms: number, private readonly onStall: () => void) {
+    this.arm();
+  }
+
+  observe(activity: AgentActivity): void {
+    // A sub-agent's activity shows the call is alive; its tools are not ours.
+    if (!('parent' in activity && activity.parent !== undefined)) {
+      if (activity.kind === 'tool-call') this.tools.add(activity.id);
+      else if (activity.kind === 'tool-result') this.tools.delete(activity.id);
+      // The model writes again: the results it was waiting for have arrived.
+      else if (activity.kind === 'text') this.tools.clear();
+      this.waitingForLimit = activity.kind === 'notice' && activity.code === 'USAGE_LIMIT';
+    }
+    this.touch();
+  }
+
+  touch(): void {
+    this.last = Date.now();
+    if (this.paused) this.clear();
+    else this.arm();
+  }
+
+  stop(): void {
+    this.stopped = true;
+    this.clear();
+  }
+
+  private get paused(): boolean {
+    return this.tools.size > 0 || this.waitingForLimit;
+  }
+
+  private arm(): void {
+    if (this.timer !== undefined || this.stopped || this.fired || this.paused) return;
+    this.timer = setTimeout(() => {
+      this.timer = undefined;
+      this.check();
+    }, Math.max(1, this.last + this.ms - Date.now()));
+  }
+
+  private clear(): void {
+    if (this.timer !== undefined) clearTimeout(this.timer);
+    this.timer = undefined;
+  }
+
+  private check(): void {
+    if (this.stopped || this.fired || this.paused) return;
+    if (Date.now() - this.last < this.ms) {
+      this.arm();
+      return;
+    }
+    this.fired = true;
+    this.onStall();
+  }
+}
+
+function describeDelay(ms: number): string {
+  if (ms % 60_000 === 0) return `${ms / 60_000} min`;
+  if (ms % 1000 === 0) return `${ms / 1000} s`;
+  return `${ms} ms`;
 }
 
 const MAX_ACTIVITY_TEXT = 4000;
@@ -649,6 +763,10 @@ const STATUSES = new Set(['ok', 'skipped', 'error']);
 
 /** Error code an executor returns when it cannot honour the request (makes agent() throw). */
 export const CAPABILITY_ERROR_CODE = 'CAPABILITY';
+/** The attempt produced nothing for stallMs on all its restarts. */
+export const STALLED_ERROR_CODE = 'AGENT_STALLED';
+/** Restarts after a stall, as in Claude Code: six attempts in all. */
+export const MAX_STALL_RESTARTS = 5;
 /** Error code of a harness whose own structured output retries ran out (makes agent() throw). */
 export const STRUCTURED_OUTPUT_ERROR_CODE = 'STRUCTURED_OUTPUT';
 

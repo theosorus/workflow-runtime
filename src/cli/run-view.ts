@@ -27,6 +27,7 @@ interface ViewOptions {
 }
 
 const hints: Readonly<Record<string, string>> = {
+  AGENT_STALLED: 'L’agent n’a plus rien produit sur six tentatives. Vérifie son harnais ou augmente --stall-ms.',
   AUTH: 'Vérifie la connexion au harnais ou les identifiants du fournisseur.',
   BILLING: 'Vérifie les crédits et la facturation du fournisseur.',
   BUDGET_EXCEEDED: 'Relance avec un seuil de jetons de sortie adapté à tes étapes.',

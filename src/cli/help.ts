@@ -32,7 +32,8 @@ const runOptions = [
   ['--cwd <dossier>', 'Dossier de travail des agents.'],
   ['--budget <jetons>', 'Seuil de sortie qui bloque le lancement de nouvelles tentatives.'],
   ['--concurrency <n>', 'Nombre maximal d’agents actifs en parallèle.'],
-  ['--timeout-ms <ms>', 'Délai maximal d’exécution du workflow.'],
+  ['--timeout-ms <ms>', 'Délai maximal d’exécution du workflow. Aucun par défaut.'],
+  ['--stall-ms <ms>', 'Silence d’un agent avant de relancer sa tentative, 20 minutes par défaut.'],
   ['--permissions <json|@fichier>', 'Politique des harnais et des modèles. Alternative à --model.'],
   ['--fail-on-agent-error', 'Code de sortie 1 en cas d’erreur d’agent ou de branche, résultat partiel conservé.'],
 ];

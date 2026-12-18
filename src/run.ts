@@ -26,7 +26,8 @@ import { executeWorkflow, ScriptRuntimeError } from './runtime/workflow.js';
 import { gitHead } from './runtime/worktree.js';
 import { loadScript, loadScriptFile, type LoadedScript } from './script/load.js';
 
-const DEFAULT_RUN_TIMEOUT_MS = 30 * 60 * 1000;
+/** As in Claude Code: a run has no time limit, an agent that falls silent is restarted (stallMs). */
+export const DEFAULT_STALL_MS = 20 * 60 * 1000;
 const DEFAULT_CLEANUP_TIMEOUT_MS = 15 * 1000;
 const MAX_TIMER_MS = 2_147_483_647;
 
@@ -71,8 +72,14 @@ export interface RunWorkflowOptions {
   resumeContext?: string;
   onEvent?: RunEventListener;
   signal?: AbortSignal;
-  /** Maximum script execution time before cancellation is requested. Default: 30 minutes. */
+  /** Maximum script execution time before cancellation is requested. Default: none. */
   timeoutMs?: number;
+  /**
+   * How long an agent may produce nothing, outside its own tool calls and
+   * usage-limit waits, before its attempt is restarted. agent({stallMs})
+   * overrides it. Default: 20 minutes.
+   */
+  stallMs?: number;
   /** Grace period to confirm all agents stopped. Default: 15 seconds. */
   cleanupTimeoutMs?: number;
   /** Working directory of the agents (and repository for worktrees). Default: process.cwd(). */
@@ -146,7 +153,7 @@ export class RunFailedError extends WorkflowError {
  */
 export async function runWorkflow(options: RunWorkflowOptions): Promise<RunResult> {
   const settings = resolveSettings(options);
-  const timeoutMs = resolveTimeout(options.timeoutMs, DEFAULT_RUN_TIMEOUT_MS, 'timeoutMs');
+  const timeoutMs = options.timeoutMs === undefined ? undefined : resolveTimeout(options.timeoutMs, 0, 'timeoutMs');
   const cleanupTimeoutMs = resolveTimeout(options.cleanupTimeoutMs, DEFAULT_CLEANUP_TIMEOUT_MS, 'cleanupTimeoutMs');
   const script = await loadFromOptions(options);
   const context = await resolveJournalContext(settings, options.resumeContext);
@@ -187,7 +194,7 @@ export async function runWorkflow(options: RunWorkflowOptions): Promise<RunResul
   let outcome: { status: 'completed'; result: unknown } | { status: Exclude<RunStatus, 'completed'>; cause: unknown };
   const deadline = new AbortController();
   const timeoutError = new WorkflowError('RUN_TIMEOUT', `workflow execution exceeded ${timeoutMs} ms`);
-  const timer = setTimeout(() => deadline.abort(timeoutError), timeoutMs);
+  const timer = timeoutMs === undefined ? undefined : setTimeout(() => deadline.abort(timeoutError), timeoutMs);
   const signal = options.signal ? AbortSignal.any([options.signal, deadline.signal]) : deadline.signal;
   try {
     const result = await untilAborted(
@@ -290,6 +297,7 @@ function resolveSettings(options: RunWorkflowOptions): RunSettings {
   if (!Number.isInteger(concurrency) || concurrency < 1) throw invalid('concurrency must be a positive integer');
   const maxAgents = options.maxAgents ?? DEFAULT_MAX_AGENTS;
   if (!Number.isInteger(maxAgents) || maxAgents < 1) throw invalid('maxAgents must be a positive integer');
+  const stallMs = resolveTimeout(options.stallMs, DEFAULT_STALL_MS, 'stallMs');
   const budget = options.budget ?? null;
   if (budget !== null && !(typeof budget === 'number' && Number.isFinite(budget) && budget > 0)) {
     throw invalid('budget must be a positive number of output tokens, or null');
@@ -310,6 +318,7 @@ function resolveSettings(options: RunWorkflowOptions): RunSettings {
     concurrency,
     maxAgents,
     budget,
+    stallMs,
     cwd: resolve(options.cwd ?? process.cwd()),
     workflows,
     ...(options.knownExecutors === undefined ? {} : { knownExecutors: options.knownExecutors }),

@@ -149,7 +149,7 @@ dw run workflow.js --executor opencode --permissions @permissions.json \
 
 Pour enregistrer un nouveau run en format machine, utilise `dw run` avec `--journal-dir <dossier>`.
 
-`--budget <jetons>` fixe le seuil de jetons de sortie au-delà duquel le runtime cesse de lancer de nouvelles tentatives. Les agents déjà en cours peuvent faire dépasser ce seuil. `--cwd` désigne le répertoire de travail des agents. `--timeout-ms` borne la durée du run, 30 minutes par défaut.
+`--budget <jetons>` fixe le seuil de jetons de sortie au-delà duquel le runtime cesse de lancer de nouvelles tentatives. Les agents déjà en cours peuvent faire dépasser ce seuil. `--cwd` désigne le répertoire de travail des agents. `--timeout-ms` borne la durée du run ; il n’y a aucune limite par défaut, comme dans Claude Code. Un agent qui ne produit plus rien pendant 20 minutes, hors de ses propres outils et des attentes d’une limite d’usage, repart du même prompt, cinq fois au plus. `--stall-ms` change ce délai pour le run, `agent({ stallMs })` pour un appel.
 
 En NDJSON, chaque ligne porte `version: 1`. La paire `(executionId, seq)` permet d’ordonner les événements au sein d’une exécution. Une reprise conserve le `runId` et reçoit un nouvel `executionId`. Les événements d’un appel portent `call.node`, l’identifiant du nœud correspondant dans `dw graph`, lorsque l’appel vient directement du script principal. La ligne finale `run.result` contient le résultat ou l’erreur, le statut du run et le code de sortie du CLI. Les diagnostics restent sur stderr.
 

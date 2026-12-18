@@ -33,7 +33,7 @@ Options : `label`, `phase`, `schema`, `model`, `effort`, `isolation`, `agentType
 - `effort` : `low`, `medium`, `high`, `xhigh`, `max`.
 - `isolation` : `'worktree'` seulement. Worktree git neuf, supprimé s'il est resté inchangé ; création sérialisée.
 - `agentType` : type de subagent personnalisé.
-- `stallMs` règle le délai avant de redémarrer un agent silencieux (documentation officielle vérifiée le 2026-12-16). Le noyau accepte l’option et ne redémarre pas automatiquement les agents. [Redémarrage des agents silencieux](https://code.claude.com/docs/en/workflows#when-an-agent-stalls-and-restarts)
+- `stallMs` règle le délai avant de redémarrer un agent silencieux (documentation officielle vérifiée le 2026-12-16). Le noyau reproduit ce comportement : même prompt, cinq relances au plus, outils et attente d’une limite d’usage exclus du délai (documentation vérifiée le 2026-12-18). La documentation ne donne pas de valeur par défaut ; la nôtre est de 20 minutes. [Redémarrage des agents silencieux](https://code.claude.com/docs/en/workflows#when-an-agent-stalls-and-restarts)
 
 ### pipeline(items, ...stages)
 

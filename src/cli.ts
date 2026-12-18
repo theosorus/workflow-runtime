@@ -42,7 +42,7 @@ const DEFAULT_JOURNAL = '.dw/runs';
 type ProfileEnvironment = string | ((needed: boolean) => string | undefined);
 const commonFlags = ['help', 'format', 'json', 'no-color'];
 const executionFlags = ['args', 'executor', 'simulate', 'model', 'permissions', 'events', 'budget', 'concurrency',
-  'cwd', 'timeout-ms', 'fail-on-agent-error', 'journal-dir', 'resume-context', 'acknowledge-unconfirmed', 'trust-read-only'];
+  'cwd', 'timeout-ms', 'stall-ms', 'fail-on-agent-error', 'journal-dir', 'resume-context', 'acknowledge-unconfirmed', 'trust-read-only'];
 const commandFlags: Record<Command, readonly string[]> = {
   run: [...executionFlags, 'resume', 'no-journal'],
   resume: executionFlags,
@@ -459,6 +459,7 @@ function parse(argv: string[]) {
       concurrency: { type: 'string' },
       cwd: { type: 'string' },
       'timeout-ms': { type: 'string' },
+      'stall-ms': { type: 'string' },
       'fail-on-agent-error': { type: 'boolean' },
       'journal-dir': { type: 'string' },
       'no-journal': { type: 'boolean' },
@@ -475,6 +476,7 @@ async function readOptions(values: ReturnType<typeof parse>['values']) {
   const budget = positiveInteger(values.budget, '--budget');
   const concurrency = positiveInteger(values.concurrency, '--concurrency');
   const timeoutMs = positiveInteger(values['timeout-ms'], '--timeout-ms');
+  const stallMs = positiveInteger(values['stall-ms'], '--stall-ms');
   const cwd = values.cwd;
   if (cwd !== undefined) {
     const directory = cwd === '' ? undefined : await stat(cwd).catch(() => undefined);
@@ -508,6 +510,7 @@ async function readOptions(values: ReturnType<typeof parse>['values']) {
     ...(concurrency === undefined ? {} : { concurrency }),
     ...(cwd === undefined ? {} : { cwd }),
     ...(timeoutMs === undefined ? {} : { timeoutMs }),
+    ...(stallMs === undefined ? {} : { stallMs }),
     ...(acknowledgeUnconfirmed === undefined ? {} : { acknowledgeUnconfirmed }),
     ...(trustReadOnly === undefined ? {} : { trustReadOnly }),
     ...(resumeContext === undefined ? {} : { resumeContext }),

@@ -11,6 +11,8 @@ export interface AgentOptions {
   effort?: Effort;
   isolation?: 'worktree';
   agentType?: string;
+  /** Silence, in ms, before an attempt is restarted (Claude Code option). */
+  stallMs?: number;
   dw: {
     executor?: string;
     permissions: AgentPermissions;
@@ -20,6 +22,8 @@ export interface AgentOptions {
 }
 
 const EFFORT_LEVELS: readonly EffortLevel[] = ['low', 'medium', 'high', 'xhigh', 'max'];
+/** Largest delay a Node timer accepts. */
+const MAX_TIMER_MS = 2_147_483_647;
 
 /**
  * Validates agent() options. Claude Code options keep their meaning; unknown
@@ -60,6 +64,12 @@ export function parseAgentOptions(raw: unknown): AgentOptions {
   if (agentType !== undefined && agentType !== null) {
     if (typeof agentType !== 'string' || agentType === '') throw invalid('agent({agentType}) must be a non-empty string');
     out.agentType = agentType;
+  }
+
+  // Like effort, a value Claude Code could not use leaves the default in place.
+  const stallMs = o['stallMs'];
+  if (typeof stallMs === 'number' && Number.isFinite(stallMs) && stallMs >= 1) {
+    out.stallMs = Math.min(Math.round(stallMs), MAX_TIMER_MS);
   }
 
   const schema = o['schema'];
