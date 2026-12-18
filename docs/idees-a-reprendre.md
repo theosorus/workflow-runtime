@@ -66,3 +66,26 @@ Version 0.1.0, licence MIT. Analyse complète : `prior-art/fish-dynamic-workflow
 - Une liste de harnais fermée dans un type union.
 - Des budgets seulement indicatifs.
 - Le retrait de `ANTHROPIC_BASE_URL` par défaut : chez nous, les endpoints personnalisés sont une fonctionnalité.
+
+## Source : microsoft/Agensh
+
+Version 1.5 (2026-12-15, commit `b1b4a11`), licence MIT, lue le 2026-12-18. Analyse : `prior-art/agensh.md`. Leur architecture (pas d'orchestrateur, pile Docker, runs de plusieurs heures) ne se reprend pas ; ces mécanismes, si.
+
+### Fiabilité des agents
+
+- Gardien de silence : un agent qui ne produit plus aucun événement depuis N minutes est interrompu, puis tué s'il ne s'arrête pas dans le délai de grâce, et on lui dit pourquoi. C'est le silence qui compte, pas la durée totale : un long tour actif n'est pas bloqué. Valeurs par défaut chez eux : 20 min de silence, 60 s de grâce, un marqueur d'activité au plus toutes les 5 s. Chez nous, aucun délai par agent n'existe aujourd'hui. `skills/library/silence_watchdog.py`, `core/agent/acp_events.py`
+- Versions de harnais vérifiées : une table des versions avec lesquelles chaque adaptateur a été testé, une vérification qui nomme la version installée quand elle en diffère, et la version exacte inscrite dans le run. Nos adaptateurs dépendent du comportement interne de versions précises, par exemple OpenCode 1.18.31. `VERIFIED_VERSIONS` dans `core/agent/harness_config.py`, `check_harness.py`
+- Pas de sous-agents natifs dans un worker. Chez Claude Code, l'outil `Agent` est exclu et un hook refuse les skills en `context: fork`. Chez Codex, les outils multi-agents natifs sont désactivés. C'est le harnais d'orchestration qui garde la main sur l'isolation, le budget et la visibilité. Chez nous, un agent sans liste d'outils garde l'outil `Agent` de Claude Code. `core/agent/README.md`, `core/agent/claude/skill_guard.py`
+
+### Budget
+
+- Prévenir avant de couper : à 90 % du budget, chaque agent est prévenu ; à 100 %, le run passe en pause (reprenable) ou en finalisation, au choix. Chez nous, le dépassement lève une erreur et abandonne les agents restants. C'est une piste pour Q12. `skills/library/token_budget.py`
+
+### Qualité des résultats
+
+- Preuve exigée : un résumé de correction doit avoir la forme `files= | idea= | evidence=`. Un contrôle de texte déterministe refuse une preuve absente ou de remplissage (« tbd », « should work », « looks right », « unverified »). Un `FAIL` (hypothèse réfutée) est présenté aux agents comme la note la plus utile, parce qu'elle évite aux autres de la retenter. Ces règles peuvent s'appliquer aux schemas des agents correcteurs et vérificateurs écrits par le builder. `core/board-service/verifier.py`, `shared_lessons.py`
+
+### Plus tard, à mesurer avant de construire
+
+- Contexte partagé entre agents parallèles d'un même run : des notes courtes et typées (`FACT`, `FAIL`, `CLAIM`), en ajout seul, exposées par un serveur MCP. Utile quand plusieurs agents explorent le même problème. Inutile quand le script découpe déjà le travail, avec un agent par fichier. `core/board-service/`, `core/agent/mcp/board.cjs`
+- Parler à un agent en cours de tour, quel que soit le harnais : un wrapper MCP ajoute le message au prochain résultat d'outil. C'est la technique qui permettrait d'envoyer une consigne depuis l'app sans arrêter l'agent. `core/agent/mcp/notice_shim.cjs`
