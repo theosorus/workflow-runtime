@@ -34,7 +34,7 @@ export async function describeProject(root: string): Promise<string> {
   const [git, files] = await Promise.all([gitState(root), listFiles(root)]);
   const sections = [
     `Racine : ${root}`,
-    ...(git ? [git] : []),
+    git ?? await notARepository(root),
     tree(files.paths, files.complete),
     await keyFiles(root, files.paths),
   ].filter((section) => section !== '');
@@ -47,6 +47,29 @@ function run(args: string[], cwd: string): Promise<string | undefined> {
       resolve(error ? undefined : stdout);
     });
   });
+}
+
+export async function isGitRepository(root: string): Promise<boolean> {
+  return (await run(['rev-parse', '--is-inside-work-tree'], root))?.trim() === 'true';
+}
+
+/** A workspace often gathers several repositories: say which, since a worktree needs one. */
+async function notARepository(root: string): Promise<string> {
+  const nested: string[] = [];
+  const visit = async (folder: string, depth: number): Promise<void> => {
+    const entries = await readdir(join(root, folder), { withFileTypes: true }).catch(() => []);
+    for (const entry of entries.sort((a, b) => a.name.localeCompare(b.name))) {
+      if (!entry.isDirectory() || SKIPPED.has(entry.name) || nested.length >= 20) continue;
+      const path = folder === '' ? entry.name : `${folder}/${entry.name}`;
+      if (await stat(join(root, path, '.git')).then(() => true, () => false)) nested.push(`${path}/`);
+      else if (depth < 2) await visit(path, depth + 1);
+    }
+  };
+  await visit('', 1);
+  return [
+    'Git : ce dossier n’est pas un dépôt Git. isolation: "worktree" y est impossible.',
+    ...(nested.length ? [`Dépôts Git qu’il contient : ${nested.join(', ')}. Pour isoler des agents dans un worktree, il faut choisir l’un d’eux comme dossier du projet.`] : []),
+  ].join('\n');
 }
 
 async function gitState(root: string): Promise<string | undefined> {

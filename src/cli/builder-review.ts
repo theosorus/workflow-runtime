@@ -25,7 +25,7 @@ export interface ProposalReview {
  * and runtime settings placed where agent() ignores them.
  */
 export function reviewProposal(source: string, harnesses: readonly BuilderHarness[], defaultExecutor?: string,
-  allowed?: readonly string[]): ProposalReview {
+  allowed?: readonly string[], project?: { git: boolean }): ProposalReview {
   let script: string;
   let program: AnyNode;
   try {
@@ -43,6 +43,11 @@ export function reviewProposal(source: string, harnesses: readonly BuilderHarnes
     issues.push({ code: 'INVALID_OPTION', message, ...position(node) });
   };
   for (const { call, options } of agentCalls(program)) {
+    const isolation = property(options, 'isolation');
+    if (project?.git === false && isolation !== undefined && literalText(isolation) === 'worktree') {
+      report(isolation, 'isolation: "worktree" demande un dépôt Git, et le dossier du projet n’en est pas un. Retire isolation. '
+        + 'Si l’utilisateur tient à un worktree, dis-lui dans message de choisir le dépôt concerné comme dossier du projet.');
+    }
     if (allowed !== undefined) {
       const choices = allowed.map((id) => `"${id}"`).join(', ');
       const executorNode = property(property(options, 'dw'), 'executor');

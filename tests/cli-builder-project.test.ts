@@ -8,7 +8,7 @@ import { createBuiltinExecutor } from '../src/executor/configuration.js';
 import { FakeExecutor } from '../src/executor/fake.js';
 import { OpenCodeExecutor } from '../src/executor/opencode.js';
 import { runWorkflow } from '../src/run.js';
-import { script, withTempDir } from './helpers.js';
+import { META, script, withTempDir } from './helpers.js';
 
 async function project(dir: string, git: boolean): Promise<void> {
   await mkdir(join(dir, 'src'), { recursive: true });
@@ -53,7 +53,8 @@ describe('aperçu du projet pour le Builder', () => {
     await withTempDir(async (dir) => {
       await project(dir, false);
       const overview = await describeProject(dir);
-      expect(overview).not.toContain('Git :');
+      expect(overview).toContain('Git : ce dossier n’est pas un dépôt Git.');
+      expect(overview).not.toContain('Dépôts Git qu’il contient');
       expect(overview).toContain('src/panier.js');
       expect(overview).toContain('.env');
       expect(overview).not.toContain('secret-a-ne-pas-lire');
@@ -71,6 +72,34 @@ describe('aperçu du projet pour le Builder', () => {
       expect(overview).toContain('src/deep/ (300 fichiers)');
       expect(overview).toContain('README.md');
       expect(overview).not.toContain('f299.js');
+    });
+  });
+});
+
+describe('worktree et dossier sans Git', () => {
+  it('dit qu’un espace de travail n’est pas un dépôt et nomme ceux qu’il contient', async () => {
+    await withTempDir(async (dir) => {
+      for (const repo of ['app', 'outils/runtime']) {
+        await mkdir(join(dir, repo), { recursive: true });
+        execFileSync('git', ['init', '-q'], { cwd: join(dir, repo) });
+      }
+      const overview = await describeProject(dir);
+      expect(overview).toContain('ce dossier n’est pas un dépôt Git. isolation: "worktree" y est impossible.');
+      expect(overview).toContain('Dépôts Git qu’il contient : app/, outils/runtime/.');
+    });
+  });
+
+  it('fait retirer un worktree demandé hors d’un dépôt', async () => {
+    await withTempDir(async (dir) => {
+      await project(dir, false);
+      const body = (isolation: string) => `${META}\nreturn await agent("Implémente", { label: "Implémenter"${isolation}, dw: { executor: "codex" } });`;
+      const answers = [body(', isolation: "worktree"'), body('')];
+      const executor = new FakeExecutor({ id: 'codex', respond: () => ({ structured: { message: 'Voici.', script: answers.shift()!, questions: [] } }) });
+      const turn = validateBuilderRequest({ messages: [{ role: 'user', content: 'Travaille dans un worktree.' }], size: 'small', clarify: false });
+      const reply = await buildWorkflowTurn(turn, executor, { cwd: dir });
+      expect(executor.prompts[1]).toContain('isolation: "worktree" demande un dépôt Git');
+      expect(reply.script).not.toContain('worktree');
+      expect(reply).not.toHaveProperty('issues');
     });
   });
 });
