@@ -2,56 +2,36 @@ import { writeFile } from 'node:fs/promises';
 import { createInterface } from 'node:readline';
 import type { Readable, Writable } from 'node:stream';
 import { BUILTIN_EXECUTOR_IDS } from '../executor/configuration.js';
+import { currentLocale, t, type Language, type MessageKey } from '../i18n.js';
 import { loadScriptFile } from '../script/load.js';
 import type { WorkflowMeta } from '../script/meta.js';
 import { palette } from './terminal.js';
 
 const DEFAULT_SCRIPT = 'workflow.js';
 
-export const demoSource = `export const meta = {
-  name: 'checklist-projet',
-  description: 'Vérifie que la documentation et les tests permettent de prendre en main un projet.',
-  phases: [{ title: 'Relecture' }],
-};
+export const demoSource = t('onboarding.demoSource', {}, 'fr');
 
-const focus = typeof args?.focus === 'string' && args.focus.trim()
-  ? args.focus.trim()
-  : 'La prise en main du projet par une nouvelle personne';
-
-const dw = { permissions: { mode: 'read-only', tools: { allow: ['read', 'grep', 'glob'] } } };
-
-phase('Relecture');
-const [documentation, tests] = await parallel([
-  () => agent(
-    'Relis la documentation du projet. Note les étapes de démarrage présentes et une information manquante. Sujet : ' + focus,
-    { label: 'Documentation', dw },
-  ),
-  () => agent(
-    'Repère comment lancer les tests du projet. Donne la commande trouvée et un point à vérifier manuellement. Sujet : ' + focus,
-    { label: 'Tests', dw },
-  ),
-]);
-
-return { focus, documentation, tests };
-`;
-
-export async function writeStarter(path: string): Promise<void> {
-  await writeFile(path, demoSource, { encoding: 'utf8', flag: 'wx' });
+export function demoSourceFor(locale: Language = currentLocale()): string {
+  return t('onboarding.demoSource', {}, locale);
 }
 
-export async function checkScript(path: string): Promise<WorkflowMeta> {
-  return (await loadScriptFile(path, { knownExecutors: BUILTIN_EXECUTOR_IDS })).meta;
+export async function writeStarter(path: string, locale: Language = currentLocale()): Promise<void> {
+  await writeFile(path, demoSourceFor(locale), { encoding: 'utf8', flag: 'wx' });
 }
 
-const MENU = [
-  ['1', 'Essayer la démo avec des agents factices'],
-  ['2', 'Créer un script de départ'],
-  ['3', 'Vérifier un script'],
-  ['4', 'Exécuter un script'],
-  ['5', 'Consulter l’historique des runs'],
-  ['6', 'Afficher l’aide'],
-  ['0', 'Quitter'],
-] as const;
+export async function checkScript(path: string, locale: Language = currentLocale()): Promise<WorkflowMeta> {
+  return (await loadScriptFile(path, { knownExecutors: BUILTIN_EXECUTOR_IDS, locale })).meta;
+}
+
+const MENU: readonly (readonly [string, MessageKey])[] = [
+  ['1', 'onboarding.menu.demo'],
+  ['2', 'onboarding.menu.init'],
+  ['3', 'onboarding.menu.check'],
+  ['4', 'onboarding.menu.run'],
+  ['5', 'onboarding.menu.history'],
+  ['6', 'onboarding.menu.help'],
+  ['0', 'onboarding.menu.quit'],
+];
 
 const EXECUTORS = ['fake', 'opencode', 'claude-code', 'codex'] as const;
 
@@ -61,6 +41,7 @@ export async function chooseCommand(
   output: Writable & { isTTY?: boolean },
   signal?: AbortSignal,
   color = false,
+  locale: Language = currentLocale(),
 ): Promise<string[] | undefined> {
   if (signal?.aborted) return undefined;
   const rl = createInterface({ input, output, terminal: input.isTTY === true && output.isTTY === true });
@@ -82,23 +63,23 @@ export async function chooseCommand(
   }
 
   async function chooseExecutor(): Promise<(typeof EXECUTORS)[number] | undefined> {
-    output.write('1. Simulation (fake)\n2. OpenCode\n3. Claude Code\n4. Codex\n0. Quitter\n\n');
+    output.write(t('onboarding.executorTitle', {}, locale) + '\n');
     while (true) {
-      const answer = await read('Harnais [1] : ');
+      const answer = await read(t('onboarding.executorPrompt', {}, locale));
       if (answer === undefined || answer === '0') return undefined;
       if (answer === '') return EXECUTORS[0];
       const executor = EXECUTORS.find((name, index) => answer === name || answer === String(index + 1));
       if (executor !== undefined) return executor;
-      output.write('Choisis un des quatre harnais proposés.\n');
+      output.write(t('onboarding.executorInvalid', {}, locale) + '\n');
     }
   }
 
   try {
     const paint = palette(color);
-    output.write(`\n${paint('DW', 'accent')}  ${paint('Workflows locaux', 'heading')}\n\n`);
-    output.write(MENU.map(([key, label]) => `  ${paint(key, 'accent')}. ${label}`).join('\n') + '\n\n');
+    output.write(`\n${paint('DW', 'accent')}  ${paint(t('onboarding.demoTitle', {}, locale), 'heading')}\n\n`);
+    output.write(MENU.map(([key, label]) => `  ${paint(key, 'accent')}. ${t(label, {}, locale)}`).join('\n') + '\n\n');
     while (true) {
-      const choice = await read('Choix [1] : ');
+      const choice = await read(t('onboarding.choice', {}, locale));
       switch (choice) {
         case undefined:
         case '0': return undefined;
@@ -107,7 +88,7 @@ export async function chooseCommand(
         case '2':
         case '3':
         case '4': {
-          const file = await read(`Script [${DEFAULT_SCRIPT}] : `);
+          const file = await read(t('onboarding.scriptPrompt', { path: DEFAULT_SCRIPT }, locale));
           if (file === undefined) return undefined;
           const path = file.startsWith('-') ? `./${file}` : file || DEFAULT_SCRIPT;
           if (choice === '2') return ['init', path];
@@ -116,13 +97,13 @@ export async function chooseCommand(
           if (executor === undefined) return undefined;
           const command = ['run', path, '--executor', executor];
           if (executor === 'fake') return command;
-          const model = await read('Modèle [réglage du harnais] : ');
+          const model = await read(t('onboarding.modelPrompt', {}, locale));
           if (model === undefined) return undefined;
           return model ? [...command, '--model', model] : command;
         }
         case '5': return ['runs'];
         case '6': return ['--help'];
-        default: output.write('Choisis un numéro entre 0 et 6.\n');
+        default: output.write(t('onboarding.invalidChoice', {}, locale) + '\n');
       }
     }
   } finally {

@@ -1,7 +1,8 @@
 import { execFile } from 'node:child_process';
 import { addAbortListener } from 'node:events';
 import { promisify } from 'node:util';
-import { errorInfo, WorkflowError } from '../errors.js';
+import { errorInfo, resolveLanguage, WorkflowError } from '../errors.js';
+import { currentLocale, withLocale, type Language } from '../i18n.js';
 import { CodexAppServer, rpcObject, waitForCodex } from './codex-api.js';
 import { codexProfile } from './codex-profile.js';
 import { initializeCodex } from './codex.js';
@@ -24,6 +25,17 @@ const execFileAsync = promisify(execFile);
 
 /** Discovers picker entries without starting an agent turn or sending a prompt. */
 export async function discoverModels(
+  executor: CatalogExecutor,
+  configuration: HarnessConfiguration | undefined,
+  signal: AbortSignal,
+  locale: Language = currentLocale(),
+): Promise<CatalogModel[]> {
+  const resolved = locale === undefined ? currentLocale() : resolveLanguage(locale);
+  delete process.env.DW_LANG;
+  return withLocale(resolved, () => discoverModelsLocalized(executor, configuration, signal));
+}
+
+async function discoverModelsLocalized(
   executor: CatalogExecutor,
   configuration: HarnessConfiguration | undefined,
   signal: AbortSignal,
@@ -57,17 +69,21 @@ export async function discoverModels(
     if (signal.aborted) {
       if (signal.reason instanceof WorkflowError) throw signal.reason;
       if (errorInfo(signal.reason).name === 'TimeoutError') {
-        throw new WorkflowError('RUN_TIMEOUT', 'La recherche de modèles a dépassé son délai.');
+        throw new WorkflowError('RUN_TIMEOUT', 'La recherche de modèles a dépassé son délai.', { messageKey: 'model.timeout' });
       }
-      throw new WorkflowError('ABORTED', 'La recherche de modèles a été interrompue.');
+      throw new WorkflowError('ABORTED', 'La recherche de modèles a été interrompue.', { messageKey: 'model.aborted' });
     }
     if (error instanceof WorkflowError) throw error;
     const harness = { 'claude-code': 'Claude Code', codex: 'Codex', opencode: 'OpenCode' }[executor];
     if (errorInfo(error).code === 'ENOENT') {
-      throw new WorkflowError('CAPABILITY', `L’exécutable ${harness} est introuvable dans le PATH.`);
+      throw new WorkflowError('CAPABILITY', `L’exécutable ${harness} est introuvable dans le PATH.`, {
+        messageKey: 'model.executableMissing', params: { harness },
+      });
     }
     // A harness can include its config, tokens, or response body in diagnostics.
-    throw new WorkflowError('CAPABILITY', `Impossible de lire le catalogue ${harness}. Vérifie la connexion dans le harnais puis réessaie.`);
+    throw new WorkflowError('CAPABILITY', `Impossible de lire le catalogue ${harness}. Vérifie la connexion dans le harnais puis réessaie.`, {
+      messageKey: 'model.catalogUnreadable', params: { harness }, cause: error,
+    });
   }
 }
 
@@ -195,17 +211,23 @@ async function providerModels(
     try {
       response = await fetch(url.href, { method: 'GET', headers, signal, redirect: 'error' });
     } catch {
-      throw new WorkflowError('CAPABILITY', 'Impossible de joindre l’endpoint du catalogue. Vérifie son URL et sa disponibilité.');
+      throw new WorkflowError('CAPABILITY', 'Impossible de joindre l’endpoint du catalogue. Vérifie son URL et sa disponibilité.', { messageKey: 'model.endpointUnreachable' });
     }
     if (!response.ok) {
       void response.body?.cancel().catch(() => undefined);
       if (response.status === 401 || response.status === 403) {
-        throw new WorkflowError('NOT_AUTHORIZED', `Le fournisseur refuse l’accès au catalogue (HTTP ${response.status}). Vérifie sa connexion.`);
+        throw new WorkflowError('NOT_AUTHORIZED', `Le fournisseur refuse l’accès au catalogue (HTTP ${response.status}). Vérifie sa connexion.`, {
+          messageKey: 'model.catalogUnauthorized', params: { status: response.status },
+        });
       }
       if (response.status === 404 || response.status === 405) {
-        throw new WorkflowError('CAPABILITY', `L’endpoint n’expose pas de catalogue de modèles (HTTP ${response.status}).`);
+        throw new WorkflowError('CAPABILITY', `L’endpoint n’expose pas de catalogue de modèles (HTTP ${response.status}).`, {
+          messageKey: 'model.catalogUnsupported', params: { status: response.status },
+        });
       }
-      throw new WorkflowError('CAPABILITY', `Le catalogue du fournisseur est indisponible (HTTP ${response.status}).`);
+      throw new WorkflowError('CAPABILITY', `Le catalogue du fournisseur est indisponible (HTTP ${response.status}).`, {
+        messageKey: 'model.catalogUnavailable', params: { status: response.status },
+      });
     }
     const reply = rpcObject(await response.json().catch(() => undefined));
     models.push(...readEntries(reply['data'], (value) => {
@@ -240,7 +262,7 @@ function nextCursor(raw: unknown, seen: Set<string>): string | undefined {
 }
 
 function invalidCatalog(): WorkflowError {
-  return new WorkflowError('CAPABILITY', 'Le fournisseur a renvoyé un catalogue de modèles illisible.');
+  return new WorkflowError('CAPABILITY', 'Le fournisseur a renvoyé un catalogue de modèles illisible.', { messageKey: 'model.invalidCatalog' });
 }
 
 function nonEmpty(value: unknown): string | undefined {

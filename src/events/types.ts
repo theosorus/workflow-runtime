@@ -1,4 +1,5 @@
 import type { ErrorInfo } from '../errors.js';
+import type { Language, LocalizedDescriptor } from '../i18n.js';
 import type { PermissionGap, PermissionGapKind } from '../executor/permissions.js';
 import type { AgentActivity, AgentPermissions, Effort, Usage } from '../executor/types.js';
 import type { JournalEntryRef, JournalOpenInfo, RerunInfo } from '../journal/types.js';
@@ -12,6 +13,7 @@ export interface EventEnvelope {
   /** Strictly increasing within an execution, starting at 0. */
   seq: number;
   ts: number;
+  locale?: Language;
 }
 
 /** Identity of an agent call as shown to clients. */
@@ -39,6 +41,7 @@ export interface AgentCallRef {
 
 export interface RunStartEvent {
   type: 'run.start';
+  locale?: Language;
   meta: WorkflowMeta;
   concurrency: number;
   maxAgents: number;
@@ -152,7 +155,7 @@ export interface LogEvent {
   path: string;
 }
 
-export interface PermissionGapEvent {
+export interface PermissionGapEvent extends LocalizedDescriptor {
   type: 'permission.gap';
   call: AgentCallRef;
   gap: PermissionGapKind;

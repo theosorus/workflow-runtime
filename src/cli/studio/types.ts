@@ -1,3 +1,4 @@
+import type { Language } from '../../i18n.js';
 import type { RunInspection } from '../../journal/inspect.js';
 import type { WorkflowRunHistoryEntry } from '../history.js';
 
@@ -63,6 +64,7 @@ export interface StudioRun {
 
 export interface StudioState {
   tab: StudioTab;
+  locale?: Language;
   cwd: string;
   workflows: WorkflowChoice[];
   workflowIndex: number;

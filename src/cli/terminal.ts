@@ -1,4 +1,5 @@
 import { stripVTControlCharacters } from 'node:util';
+import { currentLocale, t, type Language } from '../i18n.js';
 
 const tones = {
   accent: 36,
@@ -41,32 +42,50 @@ export function shellArg(value: string): string {
   return /^[A-Za-z0-9_.\/-]+$/.test(value) ? value : "'" + value.replaceAll("'", "'\\''") + "'";
 }
 
-const frenchNumber = new Intl.NumberFormat('fr-FR');
-const dollars = new Intl.NumberFormat('fr-FR', { maximumFractionDigits: 6 });
+const numbers: Record<Language, Intl.NumberFormat> = {
+  fr: new Intl.NumberFormat('fr-FR'),
+  en: new Intl.NumberFormat('en-US'),
+};
+const dollars: Record<Language, Intl.NumberFormat> = {
+  fr: new Intl.NumberFormat('fr-FR', { maximumFractionDigits: 6 }),
+  en: new Intl.NumberFormat('en-US', { maximumFractionDigits: 6 }),
+};
+const decimals: Record<Language, Intl.NumberFormat> = {
+  fr: new Intl.NumberFormat('fr-FR', { minimumFractionDigits: 1, maximumFractionDigits: 1 }),
+  en: new Intl.NumberFormat('en-US', { minimumFractionDigits: 1, maximumFractionDigits: 1 }),
+};
+const dates: Record<Language, Intl.DateTimeFormat> = {
+  fr: new Intl.DateTimeFormat('fr-FR', { dateStyle: 'short', timeStyle: 'short' }),
+  en: new Intl.DateTimeFormat('en-US', { dateStyle: 'short', timeStyle: 'short' }),
+};
 
-export function count(value: number): string {
-  return frenchNumber.format(value);
+export function count(value: number, locale: Language = currentLocale()): string {
+  return numbers[locale].format(value);
 }
 
-export function quantity(value: number, singular: string, plural = singular + 's'): string {
-  return `${count(value)} ${value > 1 ? plural : singular}`;
+export function quantity(value: number, singular: string, plural = singular + 's', locale: Language = currentLocale()): string {
+  return `${count(value, locale)} ${value > 1 ? plural : singular}`;
 }
 
-export function cost(value: number): string {
-  if (value > 0 && value < 0.000001) return '< 0,000001 USD';
-  return `${dollars.format(value)} USD`;
+export function cost(value: number, locale: Language = currentLocale()): string {
+  if (value > 0 && value < 0.000001) return `< ${dollars[locale].format(0.000001)} USD`;
+  return `${dollars[locale].format(value)} USD`;
 }
 
-export function duration(ms: number): string {
-  if (ms < 1000) return `${Math.round(ms)} ms`;
-  if (ms < 60_000) return `${(ms / 1000).toFixed(1).replace('.', ',')} s`;
+export function duration(ms: number, locale: Language = currentLocale()): string {
+  if (ms < 1000) return `${count(Math.round(ms), locale)} ms`;
+  if (ms < 60_000) return `${decimals[locale].format(ms / 1000)} s`;
   const seconds = Math.floor(ms / 1000);
-  return `${Math.floor(seconds / 60)} min ${seconds % 60} s`;
+  return `${count(Math.floor(seconds / 60), locale)} min ${count(seconds % 60, locale)} s`;
 }
 
-export function textBlock(value: unknown): string {
-  if (typeof value === 'string') return terminalText(value).trimEnd() || 'Chaîne vide';
-  return terminalText(JSON.stringify(value, null, 2) ?? 'Aucun résultat');
+export function dateTime(value: number, locale: Language = currentLocale()): string {
+  return dates[locale].format(value);
+}
+
+export function textBlock(value: unknown, locale: Language = currentLocale()): string {
+  if (typeof value === 'string') return terminalText(value).trimEnd() || t('format.emptyString', {}, locale);
+  return terminalText(JSON.stringify(value, null, 2) ?? t('format.noResult', {}, locale));
 }
 
 export function indent(text: string): string {

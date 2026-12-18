@@ -1,4 +1,6 @@
 import { tokenizer } from 'acorn';
+import { resolveLanguage } from '../errors.js';
+import { currentLocale, translate, withLocale, type Language, type MessageParams } from '../i18n.js';
 import { graphNodeId, literalEntries, literalText, property, scriptChildren, type AnyNode } from './ast.js';
 import { canonicalExecutorId, EXECUTOR_ALIAS, PERMISSION_MODES } from './dw-options.js';
 import { describeInputs, type WorkflowInput } from './inputs.js';
@@ -21,13 +23,28 @@ interface EditableObject {
   hasFields: boolean;
 }
 
-interface GraphNode {
+interface GraphText {
+  key: string;
+  original: string;
+  params?: MessageParams;
+}
+
+type GraphLabel = string | GraphText;
+
+export interface GraphNode {
   id: string;
   kind: Kind;
   title: string;
+  originalTitle?: string;
+  titleKey?: string;
+  titleParams?: MessageParams;
   line: number;
   children: GraphNode[];
   detail?: string;
+  originalDetail?: string;
+  detailKey?: string;
+  detailParams?: MessageParams;
+  locale?: Language;
   agent?: {
     label?: string;
     model?: string;
@@ -44,18 +61,28 @@ interface GraphNode {
   };
 }
 
-interface WorkflowGraph {
+export interface WorkflowGraph {
   version: 1;
+  locale?: Language;
   meta: WorkflowMeta;
   inputs?: WorkflowInput[];
   nodes: GraphNode[];
 }
 
-export async function describeWorkflowGraph(path: string, options: Pick<LoadScriptOptions, 'knownExecutors'> = {}): Promise<WorkflowGraph> {
+export async function describeWorkflowGraph(path: string, options: Pick<LoadScriptOptions, 'knownExecutors' | 'locale'> = {}): Promise<WorkflowGraph> {
+  const locale = options.locale === undefined ? currentLocale() : resolveLanguage(options.locale);
+  return withLocale(locale, () => describeWorkflowGraphLocalized(path, options, locale));
+}
+
+async function describeWorkflowGraphLocalized(path: string, options: Pick<LoadScriptOptions, 'knownExecutors' | 'locale'>, locale: Language): Promise<WorkflowGraph> {
   const { script, program } = await analyzeScriptFile(path, options);
   const nodes = program.body.flatMap((node) => collect(node as AnyNode, script.source));
   const inputs = describeInputs(program);
-  return { version: 1, meta: script.meta, nodes, ...(inputs.length > 0 ? { inputs } : {}) };
+  return { version: 1, locale, meta: script.meta, nodes, ...(inputs.length > 0 ? { inputs } : {}) };
+}
+
+function generated(key: string, original: string, params?: MessageParams): GraphText {
+  return { key, original, ...(params === undefined ? {} : { params }) };
 }
 
 function collect(node: AnyNode | undefined, source: string): GraphNode[] {
@@ -72,24 +99,24 @@ function collect(node: AnyNode | undefined, source: string): GraphNode[] {
         case 'agent':
           return [...args.flatMap(visit), agent(node, first, args[1], source)];
         case 'phase':
-          return [...args.flatMap(visit), item(node, 'phase', literalText(first) ?? 'Phase dynamique')];
+          return [...args.flatMap(visit), item(node, 'phase', literalText(first) ?? generated('graph.phase.dynamic', 'Phase dynamique'))];
         case 'workflow':
-          return [...args.flatMap(visit), item(node, 'workflow', 'Sous-workflow', [], literalText(first))];
+          return [...args.flatMap(visit), item(node, 'workflow', generated('graph.workflow', 'Sous-workflow'), [], literalText(first))];
         case 'parallel': {
           const mapped = mappedBranch(first);
           if (mapped) {
             const preparation = [...mapped.prepare, ...args.slice(1)].flatMap(visit);
-            const branch = item(mapped.thunk, 'lane', 'Pour chaque élément', visit(mapped.thunk));
-            return [...preparation, item(node, 'parallel', 'Parallèle', [branch], 'Une branche par élément')];
+            const branch = item(mapped.thunk, 'lane', generated('graph.eachItem', 'Pour chaque élément'), visit(mapped.thunk));
+            return [...preparation, item(node, 'parallel', generated('graph.parallel', 'Parallèle'), [branch], generated('graph.oneBranchPerItem', 'Une branche par élément'))];
           }
-          if (first?.type !== 'ArrayExpression') return [...args.flatMap(visit), item(node, 'parallel', 'Parallèle', [], 'Branches calculées à l’exécution')];
+          if (first?.type !== 'ArrayExpression') return [...args.flatMap(visit), item(node, 'parallel', generated('graph.parallel', 'Parallèle'), [], generated('graph.computedBranches', 'Branches calculées à l’exécution'))];
           const lanes = (first['elements'] as Array<AnyNode | null>).flatMap((element, index) => element
-            ? [item(element, 'lane', `Branche ${index + 1}`, visit(element))]
+            ? [item(element, 'lane', generated('graph.branch', `Branche ${index + 1}`, { index: index + 1 }), visit(element))]
             : []);
-          return [item(node, 'parallel', 'Parallèle', lanes)];
+          return [item(node, 'parallel', generated('graph.parallel', 'Parallèle'), lanes)];
         }
         case 'pipeline':
-          return [...visit(first), item(node, 'pipeline', 'Pipeline', args.slice(1).flatMap(visit), 'Une chaîne par entrée')];
+          return [...visit(first), item(node, 'pipeline', generated('graph.pipeline', 'Pipeline'), args.slice(1).flatMap(visit), generated('graph.oneChainPerInput', 'Une chaîne par entrée'))];
         default:
           return children();
       }
@@ -98,21 +125,24 @@ function collect(node: AnyNode | undefined, source: string): GraphNode[] {
     case 'ConditionalExpression': {
       const consequent = node['consequent'] as AnyNode;
       const alternate = node['alternate'] as AnyNode | null;
-      const lanes = [item(consequent, 'lane', 'Si vrai', visit(consequent))];
-      if (alternate) lanes.push(item(alternate, 'lane', 'Sinon', visit(alternate)));
+      const lanes = [item(consequent, 'lane', generated('graph.ifTrue', 'Si vrai'), visit(consequent))];
+      if (alternate) lanes.push(item(alternate, 'lane', generated('graph.else', 'Sinon'), visit(alternate)));
       const test = visit(node['test'] as AnyNode);
       return lanes.some((lane) => lane.children.length > 0)
-        ? [...test, item(node, 'condition', 'Condition', lanes, expressionLabel(node['test'] as AnyNode, source))] : test;
+        ? [...test, item(node, 'condition', generated('graph.condition', 'Condition'), lanes, expressionLabel(node['test'] as AnyNode, source))] : test;
     }
     case 'SwitchStatement': {
       const discriminant = node['discriminant'] as AnyNode;
       const lanes = (node['cases'] as AnyNode[]).map((branch, index) => {
         const test = branch['test'] as AnyNode | null;
-        const title = test ? 'Cas ' + (expressionLabel(test, source) ?? String(index + 1)) : 'Par défaut';
+        const expression = test ? expressionLabel(test, source) ?? String(index + 1) : undefined;
+        const title = expression === undefined
+          ? generated('graph.default', 'Par défaut')
+          : generated('graph.case', `Cas ${expression}`, { expression });
         return item(branch, 'lane', title, visit(branch));
       });
       return lanes.some((lane) => lane.children.length > 0)
-        ? [...visit(discriminant), item(node, 'condition', 'Sélection', lanes, expressionLabel(discriminant, source))]
+        ? [...visit(discriminant), item(node, 'condition', generated('graph.selection', 'Sélection'), lanes, expressionLabel(discriminant, source))]
         : visit(discriminant);
     }
     case 'ForStatement':
@@ -121,12 +151,12 @@ function collect(node: AnyNode | undefined, source: string): GraphNode[] {
     case 'WhileStatement':
     case 'DoWhileStatement': {
       const result = children();
-      return result.length ? [item(node, 'loop', 'Boucle', result, loopLabel(node, source))] : [];
+      return result.length ? [item(node, 'loop', generated('graph.loop', 'Boucle'), result, loopLabel(node, source))] : [];
     }
     case 'FunctionDeclaration': {
       const result = children();
       const name = (node['id'] as AnyNode | null)?.['name'];
-      return result.length ? [item(node, 'function', typeof name === 'string' ? name : 'Fonction', result, 'Définition de fonction')] : [];
+      return result.length ? [item(node, 'function', typeof name === 'string' ? name : generated('graph.function', 'Fonction'), result, generated('graph.functionDefinition', 'Définition de fonction'))] : [];
     }
     default:
       return children();
@@ -175,19 +205,22 @@ function expressionLabel(node: AnyNode | null, source: string): string | undefin
   return text;
 }
 
-function loopLabel(node: AnyNode, source: string): string {
+function loopLabel(node: AnyNode, source: string): GraphLabel {
   if (node.type === 'ForOfStatement' || node.type === 'ForInStatement') {
     const left = node['left'] as AnyNode;
     const binding = left.type === 'VariableDeclaration'
       ? (left['declarations'] as AnyNode[])[0]?.['id'] as AnyNode | undefined
       : left;
     if (binding?.type === 'Identifier' && binding.end - binding.start <= 40) {
-      return 'Pour chaque ' + source.slice(binding.start, binding.end);
+      const name = source.slice(binding.start, binding.end);
+      return generated('graph.eachBinding', 'Pour chaque ' + name, { binding: name });
     }
-    return node.type === 'ForInStatement' ? 'Pour chaque clé' : 'Pour chaque élément';
+    return node.type === 'ForInStatement'
+      ? generated('graph.eachKey', 'Pour chaque clé')
+      : generated('graph.eachItem', 'Pour chaque élément');
   }
   const test = expressionLabel(node['test'] as AnyNode | null, source);
-  return test ?? 'Répétitions selon le script';
+  return test ?? generated('graph.scriptRepetitions', 'Répétitions selon le script');
 }
 
 function agent(node: AnyNode, prompt: AnyNode | undefined, options: AnyNode | undefined, source: string): GraphNode {
@@ -222,8 +255,10 @@ function agent(node: AnyNode, prompt: AnyNode | undefined, options: AnyNode | un
   const opening = intro?.trim().split(/\s+/).slice(0, 6).join(' ');
   const computed = label ? undefined : computedLabel(property(options, 'label'), source);
   // A bare variable says what changes between calls, the prompt says what they do.
-  const title = label || (computed?.startsWith('{') && computed.endsWith('}') && opening ? `${opening} · ${computed}` : computed) || opening ||
-    (property(options, 'label') ? 'Agent · nom calculé' : 'Agent');
+  const fallback = property(options, 'label')
+    ? generated('graph.agentComputed', 'Agent · nom calculé')
+    : generated('graph.agent', 'Agent');
+  const title: GraphLabel = label || (computed?.startsWith('{') && computed.endsWith('}') && opening ? `${opening} · ${computed}` : computed) || opening || fallback;
   return { ...item(node, 'agent', title), agent: settings };
 }
 
@@ -352,14 +387,33 @@ function optionsInsertion(call: AnyNode, prompt: AnyNode, source: string): Sourc
   return { start, end: start, insert: true };
 }
 
-function item(node: AnyNode, kind: Kind, title: string, children: GraphNode[] = [], detail?: string): GraphNode {
+function item(node: AnyNode, kind: Kind, label: GraphLabel, children: GraphNode[] = [], detail?: GraphLabel): GraphNode {
+  const locale = currentLocale();
+  const originalTitle = typeof label === 'string' ? label : label.original;
+  const originalDetail = typeof detail === 'string' || detail === undefined ? detail : detail.original;
+  const title = typeof label === 'string' ? label : translate(locale, label.key, label.params);
+  const localizedDetail = typeof detail === 'string' || detail === undefined
+    ? detail
+    : translate(locale, detail.key, detail.params);
   return {
     id: graphNodeId(kind, node),
     kind,
     title,
+    ...(typeof label === 'string' ? {} : {
+      originalTitle,
+      titleKey: label.key,
+      ...(label.params === undefined ? {} : { titleParams: label.params }),
+      locale,
+    }),
     line: node.loc?.start.line ?? 1,
     children,
-    ...(detail === undefined ? {} : { detail }),
+    ...(localizedDetail === undefined ? {} : { detail: localizedDetail }),
+    ...(typeof detail === 'string' || detail === undefined ? {} : {
+      originalDetail: originalDetail!,
+      detailKey: detail.key,
+      ...(detail.params === undefined ? {} : { detailParams: detail.params }),
+      locale,
+    }),
   };
 }
 

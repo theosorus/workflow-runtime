@@ -1,4 +1,5 @@
-import type { ScriptIssue } from '../errors.js';
+import { createScriptIssue, type ScriptIssue } from '../errors.js';
+import type { MessageParams } from '../i18n.js';
 import { agentCalls, literalEntries, literalText, property, type AnyNode, type LiteralEntry } from './ast.js';
 import { position } from './meta.js';
 
@@ -29,21 +30,21 @@ const READ_ONLY_EXAMPLE = 'permissions: { mode: "read-only" }';
  * custom executors.
  */
 export function checkDwOptions(program: AnyNode, issues: ScriptIssue[], knownExecutors?: readonly string[]): void {
-  const report = (node: AnyNode, message: string) => {
-    issues.push({ code: 'INVALID_OPTION', message, ...position(node) });
+  const report: Report = (node, message, messageKey, params = {}) => {
+    issues.push(createScriptIssue('INVALID_OPTION', message, { messageKey, params, ...position(node) }));
   };
   for (const { options } of agentCalls(program)) {
     const dw = property(options, 'dw');
     if (dw === undefined || (dw.type === 'Literal' && dw['value'] === null && dw['regex'] === undefined)) continue;
     if (isScalar(dw)) {
-      report(dw, 'dw doit être un objet, par exemple dw: { executor: "codex" }.');
+      report(dw, 'dw doit être un objet, par exemple dw: { executor: "codex" }.', 'dw.object');
       continue;
     }
     const fields = literalEntries(dw);
     if (!fields) continue;
     for (const field of fields) {
       if (field.name !== EXECUTOR_ALIAS && !includes(DW_KEYS, field.name)) {
-        report(field.key, unknownKey('dw', field.name, DW_KEYS, dwHint(field.name)));
+        reportFailure(report, field.key, unknownKey('dw', field.name, DW_KEYS, dwHint(field.name)));
       }
     }
     const executor = last(fields, 'executor') ?? last(fields, EXECUTOR_ALIAS);
@@ -53,31 +54,49 @@ export function checkDwOptions(program: AnyNode, issues: ScriptIssue[], knownExe
   }
 }
 
-type Report = (node: AnyNode, message: string) => void;
+type Report = (node: AnyNode, message: string, messageKey: string, params?: MessageParams) => void;
+interface OptionFailure {
+  message: string;
+  messageKey: string;
+  params: MessageParams;
+}
+
+interface Hint {
+  suggestion: string;
+  messageKey: string;
+  params?: MessageParams;
+}
+
+function reportFailure(report: Report, node: AnyNode, failure: OptionFailure): void {
+  report(node, failure.message, failure.messageKey, failure.params);
+}
 
 function checkExecutor({ name, value }: LiteralEntry, known: readonly string[] | undefined, report: Report): void {
   const id = literalText(value);
   if (id === undefined ? isScalar(value) && value.type !== 'TemplateLiteral' : id === '') {
-    report(value, `dw.${name} doit être l’identifiant d’un harnais, par exemple "codex".`);
+    report(value, `dw.${name} doit être l’identifiant d’un harnais, par exemple "codex".`, 'dw.executorId', { name });
     return;
   }
   if (id === undefined || known === undefined || known.includes(canonicalExecutorId(id))) return;
   const available = known.filter((candidate) => candidate !== 'fake');
   const close = available.find((candidate) => letters(candidate) === letters(id)) ?? nearest(id, available);
-  report(value, `harnais « ${id} » inconnu. ${close ? `Écris "${close}".` : `Harnais disponibles : ${available.join(', ')}.`}`);
+  if (close) report(value, `harnais « ${id} » inconnu. Écris "${close}".`, 'dw.unknownExecutorClose', { id, close });
+  else report(value, `harnais « ${id} » inconnu. Harnais disponibles : ${available.join(', ')}.`, 'dw.unknownExecutorFields', { id, available: available.join(', ') });
 }
 
 function checkPermissions(permissions: AnyNode, report: Report): void {
   if (isScalar(permissions)) {
-    report(permissions, `dw.permissions doit être un objet, par exemple ${READ_ONLY_EXAMPLE}.`);
+    report(permissions, `dw.permissions doit être un objet, par exemple ${READ_ONLY_EXAMPLE}.`, 'dw.permissionsObject');
     return;
   }
   const fields = literalEntries(permissions);
   if (!fields) return;
   for (const field of fields) {
     if (includes(PERMISSION_KEYS, field.name)) continue;
-    const hint = field.name === 'allow' || field.name === 'deny' ? `Place « ${field.name} » dans dw.permissions.tools.` : undefined;
-    report(field.key, unknownKey('dw.permissions', field.name, PERMISSION_KEYS, hint));
+    const hint: Hint | undefined = field.name === 'allow' || field.name === 'deny'
+      ? { suggestion: `Place « ${field.name} » dans dw.permissions.tools.`, messageKey: 'dw.hint.toolPlacement' }
+      : undefined;
+    reportFailure(report, field.key, unknownKey('dw.permissions', field.name, PERMISSION_KEYS, hint));
   }
   const mode = last(fields, 'mode')?.value;
   if (mode) {
@@ -86,34 +105,49 @@ function checkPermissions(permissions: AnyNode, report: Report): void {
       ? mode.type === 'Literal' && mode['value'] !== null : !includes(PERMISSION_MODES, text);
     if (invalid) {
       const given = text ?? String(mode['raw']);
-      const intended = /^(ro|read|readonly|lectureseule)$/.test(letters(given)) ? 'Écris "read-only".' : undefined;
-      report(mode, `dw.permissions.mode accepte "read-only" ou "write", pas "${given}".${intended ? ` ${intended}` : ''}`);
+      const intended = /^(ro|read|readonly|lectureseule)$/.test(letters(given));
+      if (intended) report(mode, `dw.permissions.mode accepte "read-only" ou "write", pas "${given}". Écris "read-only".`, 'dw.modeReadOnlyHint', { given });
+      else report(mode, `dw.permissions.mode accepte "read-only" ou "write", pas "${given}".`, 'dw.mode', { given });
     }
   }
   const tools = last(fields, 'tools')?.value;
   if (!tools) return;
   if (isScalar(tools)) {
-    report(tools, 'dw.permissions.tools doit être un objet, par exemple tools: { allow: ["read"] }.');
+    report(tools, 'dw.permissions.tools doit être un objet, par exemple tools: { allow: ["read"] }.', 'dw.toolsObject');
     return;
   }
   for (const field of literalEntries(tools) ?? []) {
-    if (!includes(TOOL_KEYS, field.name)) report(field.key, unknownKey('dw.permissions.tools', field.name, TOOL_KEYS));
+    if (!includes(TOOL_KEYS, field.name)) reportFailure(report, field.key, unknownKey('dw.permissions.tools', field.name, TOOL_KEYS));
   }
 }
 
-function unknownKey(where: string, key: string, known: readonly string[], hint?: string): string {
-  const close = hint === undefined ? nearest(key, known) : undefined;
-  const suggestion = hint ?? (close ? `Écris ${where}.${close}.` : `Champs acceptés : ${known.join(', ')}.`);
-  return `option ${where}.${key} inconnue. ${suggestion}`;
+function unknownKey(where: string, key: string, known: readonly string[], hint?: Hint): OptionFailure {
+  const params = { where, key };
+  if (hint) return {
+    message: `option ${where}.${key} inconnue. ${hint.suggestion}`,
+    messageKey: hint.messageKey,
+    params: { ...params, ...hint.params },
+  };
+  const close = nearest(key, known);
+  if (close) return {
+    message: `option ${where}.${key} inconnue. Écris ${where}.${close}.`,
+    messageKey: 'dw.unknownKeyClose',
+    params: { ...params, close },
+  };
+  return {
+    message: `option ${where}.${key} inconnue. Champs acceptés : ${known.join(', ')}.`,
+    messageKey: 'dw.unknownKeyFields',
+    params: { ...params, known: known.join(', ') },
+  };
 }
 
-function dwHint(key: string): string | undefined {
-  if (AGENT_FIELDS.includes(key)) return `Place « ${key} » directement dans les options de agent(), à côté de dw.`;
+function dwHint(key: string): Hint | undefined {
+  if (AGENT_FIELDS.includes(key)) return { suggestion: `Place « ${key} » directement dans les options de agent(), à côté de dw.`, messageKey: 'dw.hint.agentField' };
   const word = letters(key);
-  if (PERMISSION_WORDS.includes(word)) return `Écris dw: { ${READ_ONLY_EXAMPLE} }.`;
-  if (word === 'tool' || word === 'tools' || word === 'allow' || word === 'deny') return 'Écris dw: { permissions: { tools: { allow: ["read"] } } }.';
-  if (word.startsWith('mcp') || word === 'servers') return 'Écris dw.mcpServers.';
-  if (EXECUTOR_WORDS.includes(word)) return 'Écris dw.executor pour choisir le harnais.';
+  if (PERMISSION_WORDS.includes(word)) return { suggestion: `Écris dw: { ${READ_ONLY_EXAMPLE} }.`, messageKey: 'dw.hint.permissions' };
+  if (word === 'tool' || word === 'tools' || word === 'allow' || word === 'deny') return { suggestion: 'Écris dw: { permissions: { tools: { allow: ["read"] } } }.', messageKey: 'dw.hint.tools' };
+  if (word.startsWith('mcp') || word === 'servers') return { suggestion: 'Écris dw.mcpServers.', messageKey: 'dw.hint.mcp' };
+  if (EXECUTOR_WORDS.includes(word)) return { suggestion: 'Écris dw.executor pour choisir le harnais.', messageKey: 'dw.hint.executor' };
   return undefined;
 }
 

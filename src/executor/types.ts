@@ -12,6 +12,7 @@
  * the owner of the executor calls it, never the runtime.
  */
 
+import type { Diagnostic } from '../errors.js';
 import type { PermissionGap } from './permissions.js';
 import type { PreparedAgentProfile, ProfileMcpServer, ProfileSelection } from './profile.js';
 
@@ -135,13 +136,8 @@ export const AGENT_ERROR_CODES = [
 
 export type AgentErrorCode = (typeof AGENT_ERROR_CODES)[number];
 
-export interface AgentError {
-  message: string;
-  /** One of AGENT_ERROR_CODES; other strings are kept as they are. */
-  code?: string;
-  /** Retrying the same call later may succeed. */
+export interface AgentError extends Diagnostic {
   retryable?: boolean;
-  /** USAGE_LIMIT: when the limit resets, in ms since the epoch, if the harness says. */
   resetsAt?: number;
 }
 
@@ -163,11 +159,16 @@ export interface AgentResult {
 }
 
 /** Something the agent did while running, normalized across harnesses. */
+export interface AgentNotice extends Diagnostic {
+  kind: 'notice';
+  level: 'info' | 'warning';
+}
+
 export type AgentActivity =
   | { kind: 'text'; text: string; parent?: string }
   | { kind: 'tool-call'; id: string; tool: string; input?: unknown; parent?: string }
   | { kind: 'tool-result'; id: string; tool?: string; ok: boolean; output?: string; parent?: string }
-  | { kind: 'notice'; level: 'info' | 'warning'; message: string; code?: string };
+  | AgentNotice;
 
 export interface ExecutorContext {
   runId: string;

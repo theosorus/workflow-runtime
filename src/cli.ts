@@ -11,11 +11,12 @@ import { commandHelp, commandUsage, isCommand, type Command } from './cli/help.j
 import { listWorkflowRuns } from './cli/history.js';
 import { renderHistory, renderInspection } from './cli/journal-view.js';
 import { prepareWorkflowResult } from './cli/json-result.js';
-import { checkScript, chooseCommand, demoSource, writeStarter } from './cli/onboarding.js';
+import { checkScript, chooseCommand, demoSourceFor, writeStarter } from './cli/onboarding.js';
 import { CliOutput } from './cli/output.js';
 import { errorBlock, RunView, type RunPayload } from './cli/run-view.js';
 import { heading, oneLine, palette, shellArg, terminalText, type Paint } from './cli/terminal.js';
-import { ScriptLoadError, WorkflowError, errorInfo } from './errors.js';
+import { ScriptLoadError, WorkflowError, errorInfo, resolveLanguage, type Diagnostic } from './errors.js';
+import { currentLocale, displayMessage, localizeDescriptor, t, withLocale, type Language } from './i18n.js';
 import type { RunStatus } from './events/types.js';
 import { createAuthorizer, validatePermissionsConfig, type PermissionsConfig } from './executor/authorization.js';
 import { BUILTIN_EXECUTOR_IDS, createBuiltinExecutor, HARNESS_CONFIG_ENV, readHarnessConfiguration } from './executor/configuration.js';
@@ -34,13 +35,13 @@ export interface CliIo {
     stderrColor?: boolean;
     columns?: () => number;
     choose?: (signal?: AbortSignal) => Promise<string[] | undefined>;
-    studio?: (options: { cwd: string; color: boolean; mouse: boolean }, signal?: AbortSignal) => Promise<number>;
+    studio?: (options: { cwd: string; color: boolean; mouse: boolean; locale: Language }, signal?: AbortSignal) => Promise<number>;
   };
 }
 
 const DEFAULT_JOURNAL = '.dw/runs';
 type ProfileEnvironment = string | ((needed: boolean) => string | undefined);
-const commonFlags = ['help', 'format', 'json', 'no-color'];
+const commonFlags = ['help', 'format', 'json', 'no-color', 'lang'];
 const executionFlags = ['args', 'executor', 'simulate', 'model', 'permissions', 'events', 'budget', 'concurrency',
   'cwd', 'timeout-ms', 'stall-ms', 'fail-on-agent-error', 'journal-dir', 'resume-context', 'acknowledge-unconfirmed', 'trust-read-only'];
 const commandFlags: Record<Command, readonly string[]> = {
@@ -59,6 +60,42 @@ const commandFlags: Record<Command, readonly string[]> = {
 
 /** Entry point of the `dw` command. Returns the process exit code. */
 export async function main(argv: string[], io: CliIo = defaultIo(), signal?: AbortSignal, profileEnvironment?: ProfileEnvironment): Promise<number> {
+  let locale: Language;
+  try {
+    locale = cliLanguage(argv);
+  } catch (error) {
+    const info = errorInfo(error);
+    if (info.code === 'INVALID_LANGUAGE' && io.terminal === undefined && !humanRequested(argv)) {
+      await io.stdout(`${JSON.stringify({ version: 1, error: info }, null, 2)}\n`);
+      return 2;
+    }
+    const code = info.code === undefined ? '' : `[${info.code}] `;
+    return commandError(io, `${code}${displayMessage(info)}`, commandName(argv));
+  }
+  delete process.env.DW_LANG;
+  return withLocale(locale, () => mainLocalized(argv, io, signal, profileEnvironment));
+}
+
+function cliLanguage(argv: string[]): Language {
+  const { values } = parseArgs({
+    args: argv,
+    allowPositionals: true,
+    strict: false,
+    options: { lang: { type: 'string' } },
+  });
+  return resolveLanguage(values.lang ?? process.env.DW_LANG ?? currentLocale());
+}
+
+function commandName(argv: string[]): Command | undefined {
+  return argv.find((argument): argument is Command => isCommand(argument));
+}
+
+function humanRequested(argv: string[]): boolean {
+  return argv.includes('--format=human')
+    || (argv.includes('--format') && argv[argv.indexOf('--format') + 1] === 'human');
+}
+
+async function mainLocalized(argv: string[], io: CliIo, signal?: AbortSignal, profileEnvironment?: ProfileEnvironment): Promise<number> {
   if (argv.length === 0 && io.terminal?.studio) return openStudio(io, process.cwd(), true, true, signal);
   if (argv.length === 0 && io.terminal?.choose) {
     const chosen = await io.terminal.choose(signal);
@@ -75,7 +112,7 @@ export async function main(argv: string[], io: CliIo = defaultIo(), signal?: Abo
     if (isCommand(first)) command = first;
     format = outputFormat(parsed.values, io.terminal !== undefined);
   } catch (error) {
-    return commandError(io, errorInfo(error).message, command);
+    return commandError(io, displayMessage(errorInfo(error)), command);
   }
   const paint = palette(format === 'human' && (io.terminal?.color ?? false) && !parsed.values['no-color']);
   if (parsed.values.help) {
@@ -84,24 +121,24 @@ export async function main(argv: string[], io: CliIo = defaultIo(), signal?: Abo
   }
   const [given, first, second, ...rest] = parsed.positionals;
   if (!command) {
-    if (given) return commandError(io, `Commande inconnue « ${given} ».`);
+    if (given) return commandError(io, t('cli.unknownCommand', { command: given }));
     io.stderr(commandHelp(paint));
     return 2;
   }
   const allowed = commandFlags[command];
   const unused = Object.keys(parsed.values).find((flag) => !commonFlags.includes(flag) && !allowed.includes(flag));
-  if (unused) return commandError(io, `L’option --${unused} ne s’applique pas à cette commande.`, command);
+  if (unused) return commandError(io, t('cli.unusedOption', { flag: unused }), command);
 
   const length = parsed.positionals.length - 1;
   const expected = command === 'init' || command === 'studio' ? [0, 1] : command === 'resume' ? [2]
     : command === 'runs' || command === 'demo' || command === 'builder' || command === 'models' ? [0] : [1];
   if (!expected.includes(length) || rest.length > 0) {
-    const problem = length < Math.min(...expected) ? 'Il manque un argument' : 'Il y a un argument de trop';
-    return commandError(io, `${problem}. Attendu : ${commandUsage(command)}`, command);
+    const key = length < Math.min(...expected) ? 'cli.missingArgument' : 'cli.extraArgument';
+    return commandError(io, t(key, { usage: commandUsage(command) }), command);
   }
   if (command === 'studio') {
     if (parsed.values.json || (parsed.values.format !== undefined && parsed.values.format !== 'human')) {
-      return commandError(io, 'Le Studio utilise un écran de terminal interactif.', command);
+      return commandError(io, t('cli.studioInteractive'), command);
     }
     return openStudio(io, first ?? process.cwd(), !parsed.values['no-color'], !parsed.values['no-mouse'], signal);
   }
@@ -109,22 +146,22 @@ export async function main(argv: string[], io: CliIo = defaultIo(), signal?: Abo
     return executeBuilder(parsed.values, { io, paint, format }, profileEnvironment, signal);
   }
   if (command === 'models') {
-    if (format === 'ndjson') return commandError(io, 'Cette commande accepte human ou json.', command);
+    if (format === 'ndjson') return commandError(io, t('cli.humanOrJson'), command);
     return executeModels(parsed.values, { io, paint, format }, profileEnvironment, signal);
   }
   if (command !== 'run' && command !== 'resume' && command !== 'demo') {
-    if (format === 'ndjson') return commandError(io, 'Cette commande accepte human ou json.', command);
+    if (format === 'ndjson') return commandError(io, t('cli.humanOrJson'), command);
     return auxiliary(command, first, parsed.values, { io, paint, format });
   }
 
   const args = command === 'resume' ? { ...parsed.values, resume: first! } : parsed.values;
   const journalDir = args['journal-dir'];
   if (args['no-journal'] && (journalDir !== undefined || args.resume !== undefined)) {
-    return commandError(io, '--no-journal est incompatible avec un journal ou une reprise.', command);
+    return commandError(io, t('cli.noJournalConflict'), command);
   }
-  if (journalDir === '') return commandError(io, '--journal-dir doit désigner un dossier.', command);
+  if (journalDir === '') return commandError(io, t('cli.journalDirectory'), command);
   if (command === 'run' && args.resume !== undefined && journalDir === undefined && format !== 'human') {
-    return commandError(io, '--resume needs --journal-dir', command);
+    return commandError(io, t('cli.resumeNeedsJournal'), command);
   }
   const persisted = args['no-journal'] ? undefined : journalDir
     ?? (command === 'resume' || (command === 'run' && format === 'human') ? DEFAULT_JOURNAL : undefined);
@@ -132,7 +169,7 @@ export async function main(argv: string[], io: CliIo = defaultIo(), signal?: Abo
   if (command === 'demo') {
     const cwd = await mkdtemp(join(tmpdir(), 'dw-demo-'));
     try {
-      return await execute({ script: demoSource, fixedCwd: cwd }, args, persisted, format, io, signal, profileEnvironment);
+      return await execute({ script: demoSourceFor(), fixedCwd: cwd }, args, persisted, format, io, signal, profileEnvironment);
     } finally {
       await rm(cwd, { recursive: true, force: true });
     }
@@ -157,7 +194,7 @@ async function execute(
   const executorIds = values.executor ?? [];
   const unknown = executorIds.filter((id) => !(BUILTIN_EXECUTOR_IDS as readonly string[]).includes(id));
   if (unknown.length > 0) {
-    return commandError(io, `unknown executor ${unknown.join(', ')} (known: ${BUILTIN_EXECUTOR_IDS.join(', ')})`, 'run');
+    return commandError(io, t('cli.unknownExecutor', { executors: unknown.join(', '), known: BUILTIN_EXECUTOR_IDS.join(', ') }), 'run');
   }
 
   const machine = format === 'human' ? undefined : new CliOutput((text) => io.stdout(text), format === 'ndjson', (message) => io.stderr(message));
@@ -175,7 +212,9 @@ async function execute(
   let executors: Executor[];
   try {
     if (simulate && (executorIds.some((id) => id !== 'fake') || values.model !== undefined || values.permissions !== undefined)) {
-      throw new Error('--simulate utilise les déclarations du script. Retire les options de harnais réel, --model et --permissions.');
+      throw new WorkflowError('INVALID_ARGS', '--simulate utilise les déclarations du script. Retire les options de harnais réel, --model et --permissions.', {
+        messageKey: 'cli.simulateOptions',
+      });
     }
     options = await readOptions(values);
     if (simulate) {
@@ -186,11 +225,16 @@ async function execute(
       executors = ids.map((id) => createBuiltinExecutor(id, profile));
     }
   } catch (error) {
-    return output.finish({ ...(simulate ? { simulated: true } : {}), error: { code: 'INVALID_ARGS', message: errorInfo(error).message } }, 'failed', 1);
+    const info = errorInfo(error);
+    const failure = localizeDescriptor({
+      ...info,
+      code: info.code ?? 'INVALID_ARGS',
+    }, currentLocale(), info.origin ?? 'runtime');
+    return output.finish({ ...(simulate ? { simulated: true } : {}), error: failure }, 'failed', 1);
   }
 
   if (machine && !simulate && executorIds.length === 0 && 'scriptPath' in source) {
-    io.stderr('dw: no --executor given, agents run on the fake executor\n');
+    io.stderr(`${t('cli.noExecutorWarning')}\n`);
   }
   const runSignal = machine && format === 'ndjson'
     ? AbortSignal.any(signal === undefined ? [machine.controller.signal] : [signal, machine.controller.signal])
@@ -206,6 +250,7 @@ async function execute(
       ...('fixedCwd' in source ? { cwd: source.fixedCwd } : {}),
       executors,
       simulate,
+      locale: currentLocale(),
       knownExecutors: BUILTIN_EXECUTOR_IDS,
       defaultExecutor: ids[0] as string,
       ...(journalDir === undefined ? {} : { journalDir }),
@@ -221,7 +266,7 @@ async function execute(
     payload = {
       ...run,
       result,
-      ...(partialFailure ? { status, error: { code: 'PARTIAL_FAILURE', message: 'an agent or combinator branch failed' } } : {}),
+      ...(partialFailure ? { status, error: localizeDescriptor({ code: 'PARTIAL_FAILURE', message: 'an agent or combinator branch failed' }) } : {}),
     };
   } catch (error) {
     status = error instanceof RunFailedError ? error.status : 'failed';
@@ -236,17 +281,17 @@ async function execute(
 
 function commandError(io: CliIo, message: string, command?: Command): number {
   const usage = command ? `dw ${command} --help` : 'dw --help';
-  io.stderr(`dw  ${oneLine(message)}\n    Aide  ${usage}\n`);
+  io.stderr(`dw  ${oneLine(message)}\n    ${t('cli.helpLabel')}  ${usage}\n`);
   return 2;
 }
 
 async function openStudio(io: CliIo, cwd: string, color: boolean, mouse: boolean, signal?: AbortSignal): Promise<number> {
   const terminal = io.terminal;
-  if (!terminal?.studio) return commandError(io, 'Ouvre le Studio dans un terminal interactif.', 'studio');
+  if (!terminal?.studio) return commandError(io, t('cli.openStudio'), 'studio');
   try {
-    return await terminal.studio({ cwd, color: terminal.color && color, mouse }, signal);
+    return await terminal.studio({ cwd, color: terminal.color && color, mouse, locale: currentLocale() }, signal);
   } catch (error) {
-    io.stderr(`dw  ${oneLine(errorInfo(error).message)}\n`);
+    io.stderr(`dw  ${oneLine(displayMessage(errorInfo(error)))}\n`);
     return 1;
   }
 }
@@ -254,11 +299,11 @@ async function openStudio(io: CliIo, cwd: string, color: boolean, mouse: boolean
 function outputFormat(values: Values, interactive: boolean): OutputFormat {
   const requested = values.format;
   if (requested !== undefined && requested !== 'human' && requested !== 'json' && requested !== 'ndjson') {
-    throw new Error('--format accepte human, json ou ndjson.');
+    throw new WorkflowError('INVALID_ARGS', '--format accepte human, json ou ndjson.', { messageKey: 'cli.invalidFormat' });
   }
   if ((values.events && (values.json || (requested !== undefined && requested !== 'ndjson')))
     || (values.json && requested !== undefined && requested !== 'json')) {
-    throw new Error('Choisis un seul mode de sortie avec --format, --json ou --events.');
+    throw new WorkflowError('INVALID_ARGS', 'Choisis un seul mode de sortie avec --format, --json ou --events.', { messageKey: 'cli.ambiguousFormat' });
   }
   return requested ?? (values.events ? 'ndjson' : values.json || !interactive ? 'json' : 'human');
 }
@@ -272,22 +317,22 @@ async function executeModels(
   try {
     const [executor] = values.executor ?? [];
     if (values.executor?.length !== 1 || (executor !== 'claude-code' && executor !== 'codex' && executor !== 'opencode')) {
-      throw new WorkflowError('INVALID_ARGUMENT', 'Choisis un seul harnais parmi claude-code, codex et opencode avec --executor.');
+      throw new WorkflowError('INVALID_ARGUMENT', 'Choisis un seul harnais parmi claude-code, codex et opencode avec --executor.', { messageKey: 'cli.modelsExecutor' });
     }
     const timeoutMs = positiveInteger(values['timeout-ms'], '--timeout-ms') ?? 15_000;
-    if (timeoutMs > 2_147_483_647) throw new WorkflowError('INVALID_ARGUMENT', '--timeout-ms dépasse le délai pris en charge.');
+    if (timeoutMs > 2_147_483_647) throw new WorkflowError('INVALID_ARGUMENT', '--timeout-ms dépasse le délai pris en charge.', { messageKey: 'cli.timeoutTooLarge' });
     const deadline = AbortSignal.timeout(timeoutMs);
     const models = await discoverModels(executor, profileConfiguration(profileEnvironment),
-      signal === undefined ? deadline : AbortSignal.any([signal, deadline]));
+      signal === undefined ? deadline : AbortSignal.any([signal, deadline]), currentLocale());
     if (format === 'json') {
-      await io.stdout(`${JSON.stringify({ version: 1, executor, models }, null, 2)}\n`);
+      await io.stdout(`${JSON.stringify({ version: 1, locale: currentLocale(), executor, models }, null, 2)}\n`);
     } else {
       const lines = models.map((model) => `  ${paint(model.id, 'accent')}${model.name === undefined ? '' : `  ${model.name}`}`);
-      await io.stdout(`\n${heading(paint, `Modèles · ${executor}`)}\n${lines.length === 0 ? '  Aucun modèle disponible.' : lines.join('\n')}\n`);
+      await io.stdout(`\n${heading(paint, t('cli.modelsTitle', { executor }))}\n${lines.length === 0 ? `  ${t('cli.noModels')}` : lines.join('\n')}\n`);
     }
     return 0;
   } catch (error) {
-    const failure = describeFailure(error).error ?? { message: errorInfo(error).message };
+    const failure = describeFailure(error).error ?? localizeDescriptor(errorInfo(error));
     await io.stdout(format === 'human' ? `\n${errorBlock(failure, paint)}\n`
       : `${JSON.stringify({ version: 1, error: failure }, null, 2)}\n`);
     const reason: unknown = signal?.reason;
@@ -305,28 +350,28 @@ async function executeBuilder(
   const stream = new AbortController();
   let lines = Promise.resolve();
   const emit = (type: string, fields: object = {}) => {
-    lines = lines.then(async () => { await io.stdout(`${JSON.stringify({ version: 1, type: `builder.${type}`, ...fields })}\n`); })
+    lines = lines.then(async () => { await io.stdout(`${JSON.stringify({ version: 1, locale: currentLocale(), type: `builder.${type}`, ...fields })}\n`); })
       .catch((error: unknown) => stream.abort(error));
   };
   try {
-    if (!values.request) throw new WorkflowError('INVALID_ARGUMENT', 'Fournis la conversation avec --request <json|@fichier>.');
+    if (!values.request) throw new WorkflowError('INVALID_ARGUMENT', 'Fournis la conversation avec --request <json|@fichier>.', { messageKey: 'cli.builderRequest' });
     const [id] = values.executor ?? [];
-    if (!id || values.executor?.length !== 1) throw new WorkflowError('INVALID_ARGUMENT', 'Choisis un harnais avec --executor <id>.');
+    if (!id || values.executor?.length !== 1) throw new WorkflowError('INVALID_ARGUMENT', 'Choisis un harnais avec --executor <id>.', { messageKey: 'cli.builderExecutor' });
     const requestedModel = values.model?.trim();
     if (values.model !== undefined && !requestedModel) {
-      throw new WorkflowError('INVALID_ARGUMENT', 'Indique un identifiant de modèle avec --model <id>, ou retire l’option.');
+      throw new WorkflowError('INVALID_ARGUMENT', 'Indique un identifiant de modèle avec --model <id>, ou retire l’option.', { messageKey: 'cli.builderModel' });
     }
     const policy = values.permissions === undefined ? undefined
       : validatePermissionsConfig(await readJson(values.permissions, '--permissions'));
     const model = createAuthorizer(policy).authorize(id, requestedModel);
-    const request = validateBuilderRequest(await readJson(values.request, '--request'));
+    const request = validateBuilderRequest(await readJson(values.request, '--request'), currentLocale());
     const budget = positiveInteger(values.budget, '--budget');
     const timeoutMs = positiveInteger(values['timeout-ms'], '--timeout-ms');
     const cwd = values.cwd;
     if (cwd !== undefined && !(await stat(cwd).catch(() => undefined))?.isDirectory()) {
-      throw new WorkflowError('INVALID_ARGUMENT', '--cwd doit désigner un dossier existant.');
+      throw new WorkflowError('INVALID_ARGUMENT', '--cwd doit désigner un dossier existant.', { messageKey: 'cli.builderCwd' });
     }
-    const executor = id === 'fake' ? createSimulatedBuilder(request)
+    const executor = id === 'fake' ? createSimulatedBuilder(request, currentLocale())
       : createBuiltinExecutor(id, profileConfiguration(profileEnvironment), { builder: true, ...(cwd === undefined ? {} : { readTools: PROJECT_TOOLS }) });
     if (format === 'ndjson') emit('start');
     const reply = await buildWorkflowTurn(request, executor, {
@@ -452,6 +497,7 @@ function parse(argv: string[]) {
       format: { type: 'string' },
       json: { type: 'boolean' },
       'no-color': { type: 'boolean' },
+      lang: { type: 'string' },
       'no-mouse': { type: 'boolean' },
       results: { type: 'boolean' },
       limit: { type: 'string' },

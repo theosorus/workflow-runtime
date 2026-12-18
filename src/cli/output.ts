@@ -1,4 +1,5 @@
-import { errorInfo } from '../errors.js';
+import { errorInfo, type Diagnostic } from '../errors.js';
+import { currentLocale, displayMessage, localizeDescriptor } from '../i18n.js';
 import type { RunEvent, RunStatus } from '../events/types.js';
 import { oneLine } from './terminal.js';
 
@@ -10,7 +11,7 @@ export class CliOutput {
   readonly controller = new AbortController();
   private tail = Promise.resolve();
   private pendingBytes = 0;
-  private failure: string | undefined;
+  private failure: Diagnostic | undefined;
   private pipeFailed = false;
 
   constructor(
@@ -21,9 +22,9 @@ export class CliOutput {
 
   readonly onEvent = (event: RunEvent): void => {
     if (!this.events) {
-      if (event.type === 'permission.gap') this.stderr?.(`dw: ${oneLine(event.call.label)}: ${oneLine(event.message)}\n`);
+      if (event.type === 'permission.gap') this.stderr?.(`dw: ${oneLine(event.call.label)}: ${oneLine(displayMessage(event))}\n`);
       if (event.type === 'agent.activity' && event.activity.kind === 'notice' && event.activity.level === 'warning') {
-        this.stderr?.(`dw: ${oneLine(event.call.label)}: ${oneLine(event.activity.message)}\n`);
+        this.stderr?.(`dw: ${oneLine(event.call.label)}: ${oneLine(displayMessage(event.activity))}\n`);
       }
       return;
     }
@@ -32,7 +33,7 @@ export class CliOutput {
       const line = `${JSON.stringify({ version: VERSION, ...event })}\n`;
       const bytes = Buffer.byteLength(line);
       if (this.pendingBytes + bytes > MAX_PENDING_EVENT_BYTES) {
-        this.fail('the event output queue exceeded 1 MiB');
+        this.fail('the event output queue exceeded 1 MiB', 'cli.eventQueue');
         return;
       }
       this.pendingBytes += bytes;
@@ -54,7 +55,7 @@ export class CliOutput {
   async finish(payload: object, status: RunStatus, exitCode: number): Promise<number> {
     await this.tail;
     if (this.failure !== undefined) {
-      payload = { ...payload, error: { code: 'EVENT_OUTPUT_FAILED', message: this.failure } };
+      payload = { ...payload, error: this.failure };
       exitCode = 1;
     }
     const data = this.events ? { ...payload, version: VERSION, type: 'run.result', status, exitCode } : payload;
@@ -62,8 +63,12 @@ export class CliOutput {
     return exitCode;
   }
 
-  private fail(message: string): void {
-    this.failure ??= message;
+  private fail(message: string, messageKey?: string): void {
+    this.failure ??= localizeDescriptor({
+      code: 'EVENT_OUTPUT_FAILED',
+      message,
+      ...(messageKey === undefined ? {} : { messageKey }),
+    }, currentLocale(), 'runtime');
     this.controller.abort(new Error(message));
   }
 }

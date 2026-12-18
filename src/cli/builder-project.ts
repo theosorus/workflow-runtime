@@ -1,6 +1,7 @@
 import { execFile } from 'node:child_process';
 import { open, readdir, stat } from 'node:fs/promises';
 import { join, relative, sep } from 'node:path';
+import { currentLocale, plural, t, type Language } from '../i18n.js';
 
 /**
  * What the Builder knows of a project folder before it opens a single file:
@@ -30,13 +31,13 @@ const KEY_FILES = [
 
 const SECRET = /(^|\/)(\.env(\..*)?|.*\.(pem|key|p12|pfx|keystore)|id_(rsa|ed25519|ecdsa)|.*(secret|credential|password|token).*)$/i;
 
-export async function describeProject(root: string): Promise<string> {
-  const [git, files] = await Promise.all([gitState(root), listFiles(root)]);
+export async function describeProject(root: string, locale: Language = currentLocale()): Promise<string> {
+  const [git, files] = await Promise.all([gitState(root, locale), listFiles(root)]);
   const sections = [
-    `Racine : ${root}`,
-    git ?? await notARepository(root),
-    tree(files.paths, files.complete),
-    await keyFiles(root, files.paths),
+    t('builder.project.root', { root }, locale),
+    git ?? await notARepository(root, locale),
+    tree(files.paths, files.complete, locale),
+    await keyFiles(root, files.paths, locale),
   ].filter((section) => section !== '');
   return sections.join('\n\n');
 }
@@ -54,7 +55,7 @@ export async function isGitRepository(root: string): Promise<boolean> {
 }
 
 /** A workspace often gathers several repositories: say which, since a worktree needs one. */
-async function notARepository(root: string): Promise<string> {
+async function notARepository(root: string, locale: Language): Promise<string> {
   const nested: string[] = [];
   const visit = async (folder: string, depth: number): Promise<void> => {
     const entries = await readdir(join(root, folder), { withFileTypes: true }).catch(() => []);
@@ -67,12 +68,12 @@ async function notARepository(root: string): Promise<string> {
   };
   await visit('', 1);
   return [
-    'Git : ce dossier n’est pas un dépôt Git. isolation: "worktree" y est impossible.',
-    ...(nested.length ? [`Dépôts Git qu’il contient : ${nested.join(', ')}. Pour isoler des agents dans un worktree, il faut choisir l’un d’eux comme dossier du projet.`] : []),
+    t('builder.project.notGit', {}, locale),
+    ...(nested.length ? [t('builder.project.nested', { repositories: nested.join(', ') }, locale)] : []),
   ].join('\n');
 }
 
-async function gitState(root: string): Promise<string | undefined> {
+async function gitState(root: string, locale: Language): Promise<string | undefined> {
   if ((await run(['rev-parse', '--is-inside-work-tree'], root))?.trim() !== 'true') return undefined;
   const [branch, status, log] = await Promise.all([
     run(['branch', '--show-current'], root),
@@ -82,8 +83,11 @@ async function gitState(root: string): Promise<string | undefined> {
   const changed = status?.split('\n').filter(Boolean).length ?? 0;
   const commits = log?.split('\n').filter(Boolean) ?? [];
   return [
-    `Git : branche ${branch?.trim() || 'détachée'}, ${changed === 0 ? 'aucune modification en cours' : `${changed} fichier${changed > 1 ? 's' : ''} modifié${changed > 1 ? 's' : ''} non commité${changed > 1 ? 's' : ''}`}.`,
-    ...(commits.length ? ['Derniers commits :', ...commits.map((subject) => `- ${subject.slice(0, 120)}`)] : []),
+    t('builder.project.git', {
+      branch: branch?.trim() || t('builder.project.detached', {}, locale),
+      changes: changed === 0 ? t('builder.project.clean', {}, locale) : plural(changed, 'builder.project.changed', {}, locale),
+    }, locale),
+    ...(commits.length ? [t('builder.project.lastCommits', {}, locale), ...commits.map((subject) => `- ${subject.slice(0, 120)}`)] : []),
   ].join('\n');
 }
 
@@ -112,10 +116,10 @@ async function listFiles(root: string): Promise<{ paths: string[]; complete: boo
 }
 
 /** Every file of a small project. For a large one, the shallow files and a count per folder. */
-function tree(paths: string[], complete: boolean): string {
-  if (paths.length === 0) return 'Fichiers : le dossier est vide.';
-  const total = `${paths.length}${complete ? '' : '+'} fichier${paths.length > 1 ? 's' : ''}`;
-  if (paths.length <= MAX_LISTED) return `Fichiers (${total}) :\n${paths.join('\n')}`;
+function tree(paths: string[], complete: boolean, locale: Language): string {
+  if (paths.length === 0) return t('builder.project.empty', {}, locale);
+  const total = plural(paths.length, 'builder.project.fileTotal', { suffix: complete ? '' : '+' }, locale);
+  if (paths.length <= MAX_LISTED) return `${t('builder.project.files', { total }, locale)}\n${paths.join('\n')}`;
   const counts = new Map<string, number>();
   for (const path of paths) {
     const parts = path.split('/');
@@ -125,11 +129,11 @@ function tree(paths: string[], complete: boolean): string {
     }
   }
   const shallow = paths.filter((path) => path.split('/').length <= 2).slice(0, MAX_LISTED);
-  const folders = [...counts].sort((a, b) => b[1] - a[1]).slice(0, 60).map(([folder, count]) => `${folder} (${count} fichiers)`);
-  return `Fichiers (${total}, aperçu partiel : explore les dossiers avec glob et list) :\n${[...shallow, ...folders].join('\n')}`;
+  const folders = [...counts].sort((a, b) => b[1] - a[1]).slice(0, 60).map(([folder, count]) => t('builder.project.folderCount', { folder, count }, locale));
+  return `${t('builder.project.partial', { total }, locale)}\n${[...shallow, ...folders].join('\n')}`;
 }
 
-async function keyFiles(root: string, paths: string[]): Promise<string> {
+async function keyFiles(root: string, paths: string[], locale: Language): Promise<string> {
   const present = new Set(paths);
   const excerpts: string[] = [];
   let budget = TOTAL_EXCERPTS;
@@ -141,9 +145,9 @@ async function keyFiles(root: string, paths: string[]): Promise<string> {
     if (text === undefined || text.trim() === '') continue;
     const content = name === 'package.json' ? summarizePackage(text).slice(0, Math.min(FILE_EXCERPT, budget)) : text;
     budget -= content.length;
-    excerpts.push(`--- ${name}${content.length >= FILE_EXCERPT ? ' (début)' : ''}\n${content.trimEnd()}`);
+    excerpts.push(`--- ${name}${content.length >= FILE_EXCERPT ? ` (${t('builder.project.beginning', {}, locale)})` : ''}\n${content.trimEnd()}`);
   }
-  return excerpts.length ? `Fichiers clés (extraits) :\n${excerpts.join('\n\n')}` : '';
+  return excerpts.length ? `${t('builder.project.keyFiles', {}, locale)}\n${excerpts.join('\n\n')}` : '';
 }
 
 async function readStart(path: string, limit: number): Promise<string | undefined> {

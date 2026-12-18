@@ -1,6 +1,7 @@
 import { stat } from 'node:fs/promises';
 import { basename, isAbsolute, relative, resolve } from 'node:path';
-import { errorInfo } from '../../errors.js';
+import { WorkflowError, errorInfo } from '../../errors.js';
+import { currentLocale, displayMessage, t, withLocale, type Language, type MessageKey } from '../../i18n.js';
 import { inspectWorkflowRun } from '../../journal/inspect.js';
 import { listWorkflowRuns } from '../history.js';
 import { checkScript, writeStarter } from '../onboarding.js';
@@ -17,17 +18,18 @@ interface StudioOptions {
   output: TerminalOutput;
   color: boolean;
   mouse: boolean;
+  locale?: Language;
   signal?: AbortSignal;
   execute: (argv: string[], io: { stdout: (text: string) => void; stderr: (text: string) => void }, signal: AbortSignal) => Promise<number>;
 }
 
-const fields: Record<FormField, string> = {
-  script: 'Chemin du script',
-  cwd: 'Dossier de travail des agents',
-  model: 'Identifiant du modèle',
-  args: 'Arguments JSON ou @fichier',
-  budget: 'Budget de sortie en jetons',
-  concurrency: 'Nombre d’agents en parallèle',
+const fields: Record<FormField, MessageKey> = {
+  script: 'studio.field.script',
+  cwd: 'studio.field.cwd',
+  model: 'studio.field.model',
+  args: 'studio.field.args',
+  budget: 'studio.field.budget',
+  concurrency: 'studio.field.concurrency',
 };
 const executors: readonly StudioExecutor[] = ['fake', 'opencode', 'claude-code', 'codex'];
 const panes: readonly RunPane[] = ['agents', 'activity', 'result'];
@@ -35,9 +37,17 @@ const tabs: readonly StudioTab[] = ['workflows', 'run', 'history'];
 
 export async function startStudio(options: StudioOptions): Promise<number> {
   const cwd = resolve(options.cwd);
-  const directory = await stat(cwd).catch(() => undefined);
-  if (!directory?.isDirectory()) throw new Error(`Le dossier ${cwd} est introuvable.`);
-  return new Studio({ ...options, cwd }).open();
+  const locale = options.locale ?? currentLocale();
+  return withLocale(locale, async () => {
+    const directory = await stat(cwd).catch(() => undefined);
+    if (!directory?.isDirectory()) {
+      throw new WorkflowError('WORKFLOW_NOT_FOUND', `Le dossier ${cwd} est introuvable.`, {
+        messageKey: 'studio.error.directoryMissing',
+        params: { path: cwd },
+      });
+    }
+    return new Studio({ ...options, cwd, locale }).open();
+  });
 }
 
 class Studio {
@@ -62,7 +72,7 @@ class Studio {
   constructor(private readonly options: StudioOptions) {
     this.journalDir = resolve(options.cwd, '.dw/runs');
     this.state = {
-      tab: 'workflows', cwd: options.cwd, workflows: [], workflowIndex: 0, workflowOffset: 0, workflowsLoading: true,
+      tab: 'workflows', ...(options.locale === undefined ? {} : { locale: options.locale }), cwd: options.cwd, workflows: [], workflowIndex: 0, workflowOffset: 0, workflowsLoading: true,
       runPane: 'agents', agentIndex: 0, history: [], historyIndex: 0, historyOffset: 0, historyLoading: false,
       inspecting: false, detailOffset: 0, now: Date.now(),
     };
@@ -237,7 +247,7 @@ class Studio {
       delete this.state.editor;
     } else if (group === 'edit' && this.state.form && value && Object.hasOwn(fields, value)) {
       const field = value as FormField;
-      this.edit(field, fields[field], this.state.form[field]);
+      this.edit(field, t(fields[field]), this.state.form[field]);
     } else {
       this.command(action);
     }
@@ -247,7 +257,7 @@ class Studio {
   private command(action: string): void {
     switch (action) {
       case 'quit':
-        if (this.controller) this.notice('Arrête l’exécution avant de quitter.');
+        if (this.controller) this.notice(t('studio.error.stopBeforeQuit'));
         else this.terminal.close();
         break;
       case 'cancel':
@@ -260,8 +270,8 @@ class Studio {
         if (this.state.tab === 'history') void this.loadHistory();
         else if (this.state.tab === 'workflows') void this.loadWorkflows();
         break;
-      case 'open': this.edit('open', 'Ouvrir un script JavaScript', ''); break;
-      case 'init': this.edit('init', 'Créer un workflow de départ', 'workflow.js'); break;
+      case 'open': this.edit('open', t('studio.error.openScript'), ''); break;
+      case 'init': this.edit('init', t('studio.error.createWorkflow'), 'workflow.js'); break;
       case 'configure': {
         const workflow = this.state.workflows[this.state.workflowIndex];
         if (workflow) this.configure(defaultForm(this.options.cwd, workflow.path));
@@ -304,15 +314,15 @@ class Studio {
     }
     const value = editor.value.trim();
     if (!value) {
-      editor.error = 'Indique un chemin.';
+      editor.error = t('studio.error.pathRequired');
       this.draw();
       return;
     }
     this.editorBusy = true;
     try {
       const absolute = resolve(this.options.cwd, value);
-      if (editor.field === 'init') await writeStarter(absolute);
-      const meta = await checkScript(absolute);
+      if (editor.field === 'init') await writeStarter(absolute, currentLocale());
+      const meta = await checkScript(absolute, currentLocale());
       if (this.closed || this.state.editor !== editor) return;
       const path = isAbsolute(value) ? absolute : relative(this.options.cwd, absolute);
       const workflow = { path, label: meta.name };
@@ -327,7 +337,7 @@ class Studio {
     } catch (error) {
       if (this.state.editor === editor) {
         const info = errorInfo(error);
-        editor.error = info.code === 'EEXIST' ? 'Ce fichier existe déjà. Choisis un autre nom.' : info.message;
+        editor.error = info.code === 'EEXIST' ? t('studio.error.fileExists') : displayMessage(info);
       }
     } finally {
       this.editorBusy = false;
@@ -351,18 +361,18 @@ class Studio {
 
   private launch(form?: StudioForm): void {
     if (this.controller) {
-      this.notice('Une exécution est déjà en cours.', true);
+      this.notice(t('studio.error.alreadyRunning'), true);
       return;
     }
     let command: string[];
     try {
       command = form ? runCommand(form, this.options.cwd, this.journalDir) : ['demo', '--events'];
     } catch (error) {
-      this.notice(errorInfo(error).message, true);
+      this.notice(displayMessage(errorInfo(error)), true);
       return;
     }
     const run = {
-      title: form ? basename(form.script) : 'Démo interactive', executor: form?.executor ?? 'fake',
+      title: form ? basename(form.script) : t('studio.error.demoTitle'), executor: form?.executor ?? 'fake',
       state: 'running' as const, startedAt: Date.now(),
       budget: form?.budget.trim() ? Number(form.budget) : null,
       agents: [], activity: [], output: 0, input: 0, demo: !form,
@@ -389,11 +399,11 @@ class Studio {
       }, controller.signal);
       if (!feed.receivedResult) {
         feed.run.state = controller.signal.aborted ? 'aborted' : 'failed';
-        feed.run.error = feed.run.activity.at(-1) ?? 'Aucun résultat reçu du runtime.';
+        feed.run.error = feed.run.activity.at(-1) ?? t('studio.error.noRuntimeResult');
       }
     } catch (error) {
       feed.run.state = controller.signal.aborted ? 'aborted' : 'failed';
-      feed.run.error = errorInfo(error).message;
+      feed.run.error = displayMessage(errorInfo(error));
     } finally {
       if (this.ticker) clearInterval(this.ticker);
       this.ticker = undefined;
@@ -417,7 +427,7 @@ class Studio {
     if (!entry || 'error' in entry || entry.status === 'unconfirmed') return;
     const previous = this.launches.get(entry.runId);
     this.configure({ ...(previous ?? defaultForm(this.options.cwd, '')), resumeId: entry.runId });
-    if (!previous) this.notice('Renseigne le script et les paramètres du lancement précédent.');
+    if (!previous) this.notice(t('studio.error.resumeDetails'));
   }
 
   private async loadWorkflows(): Promise<void> {
@@ -448,7 +458,7 @@ class Studio {
     this.state.historyLoading = true;
     this.drawSoon();
     try {
-      const entries = await listWorkflowRuns(this.journalDir, 40);
+      const entries = await listWorkflowRuns(this.journalDir, 40, currentLocale());
       if (this.closed || request !== this.historyRequest) return;
       this.state.history = entries;
       this.chooseHistory(Math.max(0, entries.findIndex((entry) => entry.runId === selected)), true);
@@ -498,7 +508,7 @@ class Studio {
     this.state.inspecting = runId !== undefined;
     if (!runId) return;
     try {
-      const inspection = await inspectWorkflowRun({ journalDir: this.journalDir, runId, includeResults: true });
+      const inspection = await inspectWorkflowRun({ journalDir: this.journalDir, runId, includeResults: true, locale: currentLocale() });
       if (!this.closed && request === this.inspectionRequest) this.state.inspection = inspection;
     } catch (error) {
       if (!this.closed && request === this.inspectionRequest) this.notice(errorInfo(error).message, true);

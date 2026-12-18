@@ -1,6 +1,7 @@
 import { lstat, opendir } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
-import { errorInfo, WorkflowError } from '../errors.js';
+import { errorInfo, resolveLanguage, WorkflowError, type Diagnostic } from '../errors.js';
+import { currentLocale, localizeDescriptor, withLocale, type Language } from '../i18n.js';
 import type { RunStatus } from '../events/types.js';
 import { FileJournal } from '../journal/file-journal.js';
 import { addUsage, emptyUsage, type Usage } from '../executor/types.js';
@@ -37,6 +38,7 @@ interface HistorySummary extends HistoryIdentity {
 interface HistoryProblem extends HistoryIdentity {
   status: 'corrupt' | 'unreadable';
   error: string;
+  diagnostic?: Diagnostic;
 }
 
 export type WorkflowRunHistoryEntry = HistorySummary | HistoryProblem;
@@ -44,10 +46,15 @@ export type WorkflowRunHistoryEntry = HistorySummary | HistoryProblem;
 const STAT_BATCH_SIZE = 32;
 
 /** Lists the latest run journals without opening or changing any run for execution. */
-export async function listWorkflowRuns(journalDir: string, limit: number): Promise<WorkflowRunHistoryEntry[]> {
-  if (journalDir === '') throw new WorkflowError('INVALID_RUN_OPTIONS', 'history journalDir must name a directory');
+export async function listWorkflowRuns(journalDir: string, limit: number, locale: Language = currentLocale()): Promise<WorkflowRunHistoryEntry[]> {
+  const resolved = resolveLanguage(locale);
+  return withLocale(resolved, () => listWorkflowRunsLocalized(journalDir, limit));
+}
+
+async function listWorkflowRunsLocalized(journalDir: string, limit: number): Promise<WorkflowRunHistoryEntry[]> {
+  if (journalDir === '') throw new WorkflowError('INVALID_RUN_OPTIONS', 'history journalDir must name a directory', { messageKey: 'history.journalDirectory' });
   if (!Number.isSafeInteger(limit) || limit < 1) {
-    throw new WorkflowError('INVALID_RUN_OPTIONS', 'history limit must be a positive integer');
+    throw new WorkflowError('INVALID_RUN_OPTIONS', 'history limit must be a positive integer', { messageKey: 'history.limit' });
   }
   const root = resolve(journalDir);
   let directory;
@@ -55,7 +62,11 @@ export async function listWorkflowRuns(journalDir: string, limit: number): Promi
     directory = await opendir(root);
   } catch (error) {
     if (isMissing(error)) return [];
-    throw new WorkflowError('JOURNAL_IO', `cannot list run journals in ${root}: ${errorInfo(error).message}`, { cause: error });
+    throw new WorkflowError('JOURNAL_IO', `cannot list run journals in ${root}: ${errorInfo(error).message}`, {
+      cause: error,
+      messageKey: 'history.listFailed',
+      params: { path: root, detail: errorInfo(error).message },
+    });
   }
 
   const candidates: Array<HistoryIdentity | HistoryProblem> = [];
@@ -93,12 +104,17 @@ async function findJournal(root: string, runId: string): Promise<HistoryIdentity
   try {
     const info = await lstat(path);
     const entry = { runId, path, updatedAt: info.mtimeMs };
-    if (!info.isFile()) return { ...entry, status: 'corrupt', error: 'the journal is not a regular file' };
+    if (!info.isFile()) return {
+      ...entry,
+      status: 'corrupt',
+      error: 'the journal is not a regular file',
+      diagnostic: localizeDescriptor({ code: 'JOURNAL_FORMAT', message: 'the journal is not a regular file', messageKey: 'history.notRegular' }),
+    };
     return entry;
   } catch (error) {
     if (isMissing(error)) return undefined;
     const info = await lstat(runDir).catch(() => undefined);
-    return { runId, path, updatedAt: info?.mtimeMs ?? 0, status: 'unreadable', error: errorInfo(error).message };
+    return { runId, path, updatedAt: info?.mtimeMs ?? 0, status: 'unreadable', error: errorInfo(error).message, diagnostic: errorInfo(error) };
   }
 }
 
@@ -122,7 +138,7 @@ async function summarize(root: string, entry: HistoryIdentity): Promise<Workflow
       status: latest?.unconfirmed ? 'unconfirmed' : latest?.status ?? 'incomplete',
       ...(latest === undefined ? {} : { generation: latest.generation, workflow: latest.workflow }),
       ...(latest?.simulated === undefined ? {} : { simulated: latest.simulated }),
-      ...(latest?.failure === undefined ? {} : { failure: latest.failure }),
+      ...(latest?.failure === undefined ? {} : { failure: localizeDescriptor(latest.failure) }),
       ...(latest?.durationMs === undefined ? {} : { durationMs: latest.durationMs }),
       usage,
       executors: [...executors],
@@ -133,7 +149,7 @@ async function summarize(root: string, entry: HistoryIdentity): Promise<Workflow
     };
   } catch (error) {
     const corrupt = error instanceof WorkflowError && (error.code === 'JOURNAL_FORMAT' || error.code === 'INVALID_RUN_OPTIONS');
-    return { ...entry, status: corrupt ? 'corrupt' : 'unreadable', error: errorInfo(error).message };
+    return { ...entry, status: corrupt ? 'corrupt' : 'unreadable', error: errorInfo(error).message, diagnostic: errorInfo(error) };
   }
 }
 

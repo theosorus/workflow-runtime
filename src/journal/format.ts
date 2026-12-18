@@ -1,5 +1,6 @@
 import { readFile } from 'node:fs/promises';
-import { WorkflowError } from '../errors.js';
+import { WorkflowError, type Diagnostic } from '../errors.js';
+import { isLanguage, isMessageOrigin, isMessageParams } from '../i18n.js';
 import type { RunStatus } from '../events/types.js';
 import { isGap, type PermissionGap } from '../executor/permissions.js';
 import type { Usage } from '../executor/types.js';
@@ -114,7 +115,7 @@ export interface StoredOutcome {
   value: unknown;
   usage: Usage;
   attempts: number;
-  error?: { code?: string; message: string };
+  error?: Diagnostic;
   harnessSession?: string;
 }
 
@@ -496,7 +497,7 @@ function validateLine(value: unknown): JournalLine {
       }
       if (o['error'] !== undefined) {
         const e = object(o['error'], 'error');
-        line.error = { message: string(e, 'message'), ...(e['code'] === undefined ? {} : { code: string(e, 'code') }) };
+        line.error = diagnostic(e);
       }
       if (o['harnessSession'] !== undefined) line.harnessSession = string(o, 'harnessSession');
       return line;
@@ -537,8 +538,7 @@ function validateLine(value: unknown): JournalLine {
       if (o['error'] !== undefined) {
         const e = object(o['error'], 'end.error');
         line.error = {
-          message: string(e, 'message'),
-          ...(e['code'] === undefined ? {} : { code: string(e, 'code') }),
+          ...diagnostic(e),
           ...(e['line'] === undefined ? {} : { line: count(e, 'line') }),
         };
       }
@@ -547,6 +547,24 @@ function validateLine(value: unknown): JournalLine {
     default:
       throw new Error(`unknown line type ${JSON.stringify(o['type'])}`);
   }
+}
+
+function diagnostic(o: Obj): Diagnostic {
+  const origin = o['origin'];
+  const locale = o['locale'];
+  const params = o['params'];
+  if (origin !== undefined && !isMessageOrigin(origin)) throw new Error('diagnostic.origin is invalid');
+  if (locale !== undefined && !isLanguage(locale)) throw new Error('diagnostic.locale is invalid');
+  if (params !== undefined && !isMessageParams(params)) throw new Error('diagnostic.params is invalid');
+  return {
+    message: string(o, 'message'),
+    ...(o['code'] === undefined ? {} : { code: string(o, 'code') }),
+    ...(o['localizedMessage'] === undefined ? {} : { localizedMessage: string(o, 'localizedMessage') }),
+    ...(o['messageKey'] === undefined ? {} : { messageKey: string(o, 'messageKey') }),
+    ...(params === undefined ? {} : { params }),
+    ...(origin === undefined ? {} : { origin }),
+    ...(locale === undefined ? {} : { locale }),
+  };
 }
 
 function object(value: unknown, name: string): Obj {

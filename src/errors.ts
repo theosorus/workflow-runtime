@@ -1,48 +1,17 @@
-/**
- * Stable error codes. Clients (CLI, app) switch on `code`, never on messages.
- */
-const ERROR_CODES = [
-  // Script loading (before the run starts)
-  'SCRIPT_SYNTAX',
-  'META_MISSING',
-  'META_NOT_LITERAL',
-  'META_INVALID',
-  'FORBIDDEN_MODULE',
-  'UNSUPPORTED_EXPORT',
-  'NONDETERMINISTIC',
-  // Primitive misuse inside a script
-  'INVALID_ARGUMENT',
-  'INVALID_OPTION',
-  'HARNESS_NOT_ALLOWED',
-  'INVALID_SCHEMA',
-  'STRUCTURED_OUTPUT',
-  'AGENT_STALLED',
-  'ITEM_CAP',
-  'AGENT_CAP',
-  'BUDGET_EXCEEDED',
-  'WORKFLOW_NESTING',
-  'WORKFLOW_NOT_FOUND',
-  // Executors, authorization (D5) and capabilities
-  'UNKNOWN_EXECUTOR',
-  'NO_EXECUTOR',
-  'NOT_AUTHORIZED',
-  'CAPABILITY',
-  'WORKTREE',
-  // Journal (D15)
-  'JOURNAL_NOT_FOUND',
-  'JOURNAL_FORMAT',
-  'JOURNAL_LOCKED',
-  'JOURNAL_MODE_MISMATCH',
-  'JOURNAL_IO',
-  // Run level
-  'INVALID_RUN_OPTIONS',
-  'SCRIPT_ERROR',
-  'OUTPUT_NOT_SERIALIZABLE',
-  'RUN_TIMEOUT',
-  'STOP_UNCONFIRMED',
-  'ABORTED',
-] as const;
+import {
+  PUBLIC_ERROR_CODES,
+  currentLocale,
+  isLanguage,
+  isMessageOrigin,
+  isMessageParams,
+  localizeDescriptor,
+  type Language,
+  type LocalizedDescriptor,
+  type MessageOrigin,
+  type MessageParams,
+} from './i18n.js';
 
+export const ERROR_CODES = PUBLIC_ERROR_CODES;
 export type ErrorCode = (typeof ERROR_CODES)[number];
 const knownCodes: ReadonlySet<string> = new Set(ERROR_CODES);
 
@@ -50,101 +19,175 @@ export function isErrorCode(code: unknown): code is ErrorCode {
   return typeof code === 'string' && knownCodes.has(code);
 }
 
-/** Which JS error constructor a script sees when this error crosses into the VM. */
 export type ScriptErrorKind = 'Error' | 'TypeError' | 'RangeError';
+export interface Diagnostic extends LocalizedDescriptor {}
 
 export interface WorkflowErrorOptions {
   name?: string;
   kind?: ScriptErrorKind;
   cause?: unknown;
+  messageKey?: string;
+  params?: MessageParams;
+  origin?: MessageOrigin;
+  locale?: Language;
 }
 
-export class WorkflowError extends Error {
+export class WorkflowError extends Error implements Diagnostic {
   readonly code: ErrorCode;
   readonly kind: ScriptErrorKind;
+  readonly localizedMessage: string;
+  readonly messageKey?: string;
+  readonly params?: MessageParams;
+  readonly origin: MessageOrigin;
+  readonly locale: Language;
 
   constructor(code: ErrorCode, message: string, options: WorkflowErrorOptions = {}) {
     super(message, options.cause === undefined ? undefined : { cause: options.cause });
     this.code = code;
     this.kind = options.kind ?? 'Error';
     this.name = options.name ?? (this.kind === 'Error' ? 'WorkflowError' : this.kind);
+    const localized = localizeDescriptor({
+      code,
+      message,
+      ...(options.messageKey === undefined ? {} : { messageKey: options.messageKey }),
+      ...(options.params === undefined ? {} : { params: options.params }),
+    }, options.locale ?? currentLocale(), options.origin ?? 'runtime');
+    this.localizedMessage = localized.localizedMessage;
+    if (localized.messageKey !== undefined) this.messageKey = localized.messageKey;
+    if (localized.params !== undefined) this.params = localized.params;
+    this.origin = localized.origin;
+    this.locale = localized.locale;
   }
 }
 
-/** Same name as in Claude Code, so scripts that inspect `err.name` keep working. */
 export class BudgetExceededError extends WorkflowError {
   constructor(spent: number, total: number) {
     super('BUDGET_EXCEEDED', `token budget exceeded: ${spent} of ${total} output tokens spent`, {
       name: 'WorkflowBudgetExceededError',
+      params: { spent, total },
     });
   }
 }
 
-/** Same name as in Claude Code. */
 export class AgentCapError extends WorkflowError {
   constructor(max: number) {
     super('AGENT_CAP', `agent cap reached: a run may start at most ${max} agents`, {
       name: 'WorkflowAgentCapError',
+      params: { max },
     });
   }
 }
 
-export interface ScriptIssue {
+export interface ScriptIssue extends Diagnostic {
   code: ErrorCode;
-  message: string;
-  /** 1-based line, when known. */
   line?: number;
-  /** 0-based column, when known. */
   column?: number;
 }
 
-/** Raised before the run starts: the script is rejected as a whole. */
+export type ScriptIssueOptions = Partial<Omit<ScriptIssue, 'code' | 'message'>>;
+
+export function createScriptIssue(
+  code: ErrorCode,
+  message: string,
+  options: ScriptIssueOptions = {},
+): ScriptIssue {
+  const { line, column, ...descriptor } = options;
+  return {
+    ...localizeDescriptor({ code, message, ...descriptor }, descriptor.locale ?? currentLocale(), descriptor.origin ?? 'runtime'),
+    code,
+    ...(line === undefined ? {} : { line }),
+    ...(column === undefined ? {} : { column }),
+  };
+}
+
 export class ScriptLoadError extends WorkflowError {
   readonly issues: ScriptIssue[];
   readonly filename: string;
 
-  constructor(filename: string, issues: ScriptIssue[]) {
+  constructor(filename: string, issues: ScriptIssue[], options: WorkflowErrorOptions = {}) {
+    const localizedIssues = issues.map((issue) => ({
+      ...issue,
+      ...localizeDescriptor(issue, issue.locale ?? options.locale ?? currentLocale(), issue.origin ?? 'runtime'),
+    }));
     const first = issues[0];
-    const where = (issue: ScriptIssue) =>
-      issue.line === undefined ? filename : `${filename}:${issue.line}:${(issue.column ?? 0) + 1}`;
+    const where = (issue: ScriptIssue) => issue.line === undefined ? filename : `${filename}:${issue.line}:${(issue.column ?? 0) + 1}`;
     const lines = issues.map((issue) => `${where(issue)} ${issue.message}`);
     super(first?.code ?? 'SCRIPT_SYNTAX', `workflow script rejected:\n${lines.join('\n')}`, {
       name: 'ScriptLoadError',
+      messageKey: 'error.scriptLoad',
+      params: { count: issues.length },
+      ...options,
     });
-    this.issues = issues;
+    this.issues = localizedIssues;
     this.filename = filename;
   }
 }
 
-/** Plain description of an error, safe to hand to the VM or to serialize. */
-export interface ErrorInfo {
+export interface ErrorInfo extends Diagnostic {
   name: string;
-  message: string;
-  code?: string;
   kind: ScriptErrorKind;
 }
 
-/**
- * Reads name, message and code from any thrown value, including errors that
- * come from another realm (the script VM), where `instanceof Error` is false.
- */
 export function errorInfo(value: unknown): ErrorInfo {
   if (value instanceof WorkflowError) {
-    return { name: value.name, message: value.message, code: value.code, kind: value.kind };
+    return {
+      name: value.name,
+      message: value.message,
+      code: value.code,
+      kind: value.kind,
+      localizedMessage: value.localizedMessage,
+      ...(value.messageKey === undefined ? {} : { messageKey: value.messageKey }),
+      ...(value.params === undefined ? {} : { params: value.params }),
+      origin: value.origin,
+      locale: value.locale,
+    };
   }
   if (value !== null && typeof value === 'object') {
     try {
-      const record = value as { name?: unknown; message?: unknown; code?: unknown };
+      const record = value as {
+        name?: unknown;
+        message?: unknown;
+        code?: unknown;
+        localizedMessage?: unknown;
+        messageKey?: unknown;
+        params?: unknown;
+        origin?: unknown;
+        locale?: unknown;
+      };
       const name = typeof record.name === 'string' ? record.name : 'Error';
       const message = typeof record.message === 'string' ? record.message : safeString(value);
       const code = typeof record.code === 'string' ? record.code : undefined;
       const kind: ScriptErrorKind = name === 'TypeError' || name === 'RangeError' ? name : 'Error';
-      return code === undefined ? { name, message, kind } : { name, message, code, kind };
+      if (record.localizedMessage !== undefined && typeof record.localizedMessage !== 'string') throw new Error('invalid localizedMessage');
+      if (record.messageKey !== undefined && typeof record.messageKey !== 'string') throw new Error('invalid messageKey');
+      if (record.params !== undefined && !isMessageParams(record.params)) throw new Error('invalid params');
+      if (record.origin !== undefined && !isMessageOrigin(record.origin)) throw new Error('invalid origin');
+      if (record.locale !== undefined && !isLanguage(record.locale)) throw new Error('invalid locale');
+      return {
+        name,
+        message,
+        kind,
+        ...(code === undefined ? {} : { code }),
+        ...(typeof record.localizedMessage === 'string' ? { localizedMessage: record.localizedMessage } : {}),
+        ...(typeof record.messageKey === 'string' ? { messageKey: record.messageKey } : {}),
+        ...(record.params === undefined ? {} : { params: record.params }),
+        ...(record.origin === undefined ? {} : { origin: record.origin }),
+        ...(record.locale === undefined ? {} : { locale: record.locale }),
+      };
     } catch {
       return { name: 'Error', message: '[unreadable error]', kind: 'Error' };
     }
   }
   return { name: 'Error', message: safeString(value), kind: 'Error' };
+}
+
+export function resolveLanguage(value: unknown): Language {
+  if (isLanguage(value)) return value;
+  const printable = typeof value === 'string' ? value : safeString(value);
+  throw new WorkflowError('INVALID_LANGUAGE', `unsupported language: ${printable}`, {
+    messageKey: 'error.invalidLanguage',
+    params: { value: printable },
+  });
 }
 
 function safeString(value: unknown): string {

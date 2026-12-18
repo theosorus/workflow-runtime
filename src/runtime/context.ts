@@ -1,5 +1,6 @@
 import { cpus } from 'node:os';
 import { AgentCapError, BudgetExceededError, WorkflowError, type ErrorInfo } from '../errors.js';
+import type { Language } from '../i18n.js';
 import { RunEventEmitter } from '../events/emitter.js';
 import type { HarnessInfo, WorktreeOutcome } from '../events/types.js';
 import type { Authorizer, PermissionsConfig } from '../executor/authorization.js';
@@ -74,6 +75,7 @@ export interface WorkflowInstance {
 
 export interface RunSettings {
   runId: string;
+  locale: Language;
   executors: ExecutorRegistry;
   simulated: boolean;
   defaultExecutor?: string;
@@ -98,6 +100,7 @@ export interface RunSettings {
  */
 export class RunContext {
   readonly runId: string;
+  readonly locale: Language;
   readonly events: RunEventEmitter;
   readonly executors: ExecutorRegistry;
   readonly simulated: boolean;
@@ -140,6 +143,7 @@ export class RunContext {
 
   constructor(settings: RunSettings) {
     this.runId = settings.runId;
+    this.locale = settings.locale;
     this.events = new RunEventEmitter(settings.runId);
     this.executors = settings.executors;
     this.simulated = settings.simulated;

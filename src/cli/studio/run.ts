@@ -1,5 +1,6 @@
 import type { AgentCallRef, RunEvent, RunStatus } from '../../events/types.js';
 import type { Usage } from '../../executor/types.js';
+import { displayMessage, t } from '../../i18n.js';
 import type { RunPayload } from '../run-view.js';
 import { clip, oneLine } from '../terminal.js';
 import type { StudioAgent, StudioRun } from './types.js';
@@ -27,19 +28,19 @@ export class StudioRunFeed {
         this.run.title = record.meta.name;
         this.run.startedAt = record.ts;
         this.run.budget = record.budget;
-        this.log(record.journal?.resumed ? 'Reprise du journal' : 'Workflow lancé');
+        this.log(record.journal?.resumed ? t('studio.log.resumed') : t('studio.log.started'));
         break;
       case 'phase':
         this.run.phase = record.title;
-        this.log(`Phase · ${record.title}`);
+        this.log(t('studio.log.phase', { title: record.title }));
         break;
       case 'agent.start':
         this.agent(record.call).status = 'running';
-        this.log(`Démarrage · ${record.call.label}`);
+        this.log(t('studio.log.agentStarted', { label: record.call.label }));
         break;
       case 'agent.cached':
         this.agent(record.call).status = 'cached';
-        this.log(`En cache · ${record.call.label}`);
+        this.log(t('studio.log.cached', { label: record.call.label }));
         break;
       case 'agent.usage':
         this.recordUsage(record.call, record.usage);
@@ -47,15 +48,15 @@ export class StudioRunFeed {
       case 'agent.end':
       case 'agent.error': {
         const agent = this.agent(record.call);
-        const error = record.type === 'agent.error' ? record.error.message : undefined;
+        const error = record.type === 'agent.error' ? displayMessage(record.error) : undefined;
         agent.status = record.type === 'agent.error' ? 'error' : record.status;
         agent.durationMs = record.durationMs;
         delete agent.tool;
         if (record.harness?.model) agent.model = record.harness.model;
         if (error !== undefined) agent.detail = error;
         this.recordUsage(record.call, record.usage);
-        this.log(error !== undefined ? `${record.call.label} · ${error}` : `Terminé · ${record.call.label}`);
-        if (record.worktree?.kept) this.log(`Worktree conservé · ${record.worktree.path}`);
+        this.log(error !== undefined ? `${record.call.label} · ${error}` : t('studio.log.finished', { label: record.call.label }));
+        if (record.worktree?.kept) this.log(t('studio.log.worktree', { path: record.worktree.path }));
         break;
       }
       case 'agent.activity': {
@@ -66,14 +67,14 @@ export class StudioRunFeed {
         } else if (record.activity.kind === 'tool-result') {
           delete agent.tool;
         } else {
-          const text = record.activity.kind === 'notice' ? record.activity.message : record.activity.text;
+          const text = record.activity.kind === 'notice' ? displayMessage(record.activity) : record.activity.text;
           agent.detail = clip(oneLine(text), 280);
           this.log(`${record.call.label} · ${text}`);
         }
         break;
       }
       case 'permission.gap':
-        this.log(`Permissions · ${record.message}`);
+        this.log(t('studio.log.permissions', { message: displayMessage(record) }));
         break;
       case 'log':
         this.log(record.message);
@@ -106,12 +107,12 @@ export class StudioRunFeed {
         agent.durationMs = snapshot.durationMs;
         delete agent.tool;
         if (snapshot.harness?.model) agent.model = snapshot.harness.model;
-        if (snapshot.error) agent.detail = snapshot.error.message;
+        if (snapshot.error) agent.detail = displayMessage(snapshot.error);
         return agent;
       });
     }
-    if (record.error) this.run.error = `${record.error.code ?? 'Erreur'} · ${record.error.message}`;
-    for (const issue of record.issues ?? []) this.log(`Branche ${issue.index + 1} · ${issue.error.message}`);
+    if (record.error) this.run.error = `${record.error.code ?? t('studio.log.error')} · ${displayMessage(record.error)}`;
+    for (const issue of record.issues ?? []) this.log(t('studio.log.branch', { index: issue.index + 1, message: displayMessage(issue.error) }));
     if (Object.hasOwn(record, 'result')) this.run.result = record.result;
   }
 

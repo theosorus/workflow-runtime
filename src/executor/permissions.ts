@@ -1,13 +1,31 @@
-import { WorkflowError, errorInfo } from '../errors.js';
+import { WorkflowError, errorInfo, type Diagnostic } from '../errors.js';
+import { currentLocale, isLanguage, isMessageOrigin, isMessageParams, localizeDescriptor, type Language } from '../i18n.js';
 import type { AgentPermissions, CallPlan, CallPlanInput, Executor, ExecutorCapabilities } from './types.js';
 
 export type PermissionGapKind = 'read-only' | 'tool-lists' | 'mcp';
 
-export interface PermissionGap {
+export interface PermissionGap extends Diagnostic {
   kind: PermissionGapKind;
-  message: string;
-  /** Tool names the gap is about, as the script wrote them. */
   tools?: string[];
+}
+
+export function localizeGap(
+  gap: PermissionGap,
+  locale: Language = currentLocale(),
+  origin = gap.origin ?? 'harness',
+): PermissionGap {
+  return {
+    ...gap,
+    ...localizeDescriptor({
+      code: gap.code ?? 'PERMISSION_GAP',
+      message: gap.message,
+      ...(gap.localizedMessage === undefined ? {} : { localizedMessage: gap.localizedMessage }),
+      ...(gap.messageKey === undefined ? {} : { messageKey: gap.messageKey }),
+      ...(gap.params === undefined ? {} : { params: gap.params }),
+      ...(gap.origin === undefined ? {} : { origin: gap.origin }),
+      ...(gap.locale === undefined ? {} : { locale: gap.locale }),
+    }, locale, origin),
+  };
 }
 
 /**
@@ -18,18 +36,20 @@ export interface PermissionGap {
 export function permissionGaps(permissions: AgentPermissions, capabilities: ExecutorCapabilities): PermissionGap[] {
   const gaps: PermissionGap[] = [];
   if (permissions.mode === 'read-only' && !capabilities.enforceReadOnly) {
-    gaps.push({
+    gaps.push(localizeGap({
       kind: 'read-only',
       message: 'La lecture seule demandée ne peut pas être garantie. Le journal considère que cet agent peut écrire.',
-    });
+      messageKey: 'permission.readOnly',
+    }, currentLocale(), 'runtime'));
   }
   const tools = permissions.tools;
   // An empty allow list is a restriction too: it allows no tool.
   if (tools && (tools.allow !== undefined || (tools.deny?.length ?? 0) > 0) && !capabilities.toolLists) {
-    gaps.push({
+    gaps.push(localizeGap({
       kind: 'tool-lists',
       message: 'Ce moteur ne peut pas appliquer les listes d’outils autorisés ou interdits.',
-    });
+      messageKey: 'permission.toolLists',
+    }, currentLocale(), 'runtime'));
   }
   return gaps;
 }
@@ -63,7 +83,7 @@ export function planCall(executor: Executor, input: CallPlanInput): CallPlan {
     if (error instanceof WorkflowError) throw error;
     throw new WorkflowError('CAPABILITY', `executor "${executor.id}" refused the call: ${errorInfo(error).message}`);
   }
-  const gaps = Array.isArray(plan?.gaps) ? plan.gaps.filter(isGap) : [];
+  const gaps = Array.isArray(plan?.gaps) ? plan.gaps.filter(isGap).map((gap) => localizeGap(gap)) : [];
   return { gaps, readOnly: input.permissions.mode === 'read-only' && plan?.readOnly === true };
 }
 
@@ -72,5 +92,11 @@ export function isGap(value: unknown): value is PermissionGap {
   return gap !== null && typeof gap === 'object' &&
     (gap.kind === 'read-only' || gap.kind === 'tool-lists' || gap.kind === 'mcp') &&
     typeof gap.message === 'string' &&
-    (gap.tools === undefined || (Array.isArray(gap.tools) && gap.tools.every((tool) => typeof tool === 'string')));
+    (gap.tools === undefined || (Array.isArray(gap.tools) && gap.tools.every((tool) => typeof tool === 'string'))) &&
+    (gap.code === undefined || typeof gap.code === 'string') &&
+    (gap.localizedMessage === undefined || typeof gap.localizedMessage === 'string') &&
+    (gap.messageKey === undefined || typeof gap.messageKey === 'string') &&
+    (gap.params === undefined || isMessageParams(gap.params)) &&
+    (gap.origin === undefined || isMessageOrigin(gap.origin)) &&
+    (gap.locale === undefined || isLanguage(gap.locale));
 }

@@ -1,4 +1,5 @@
-import { ScriptLoadError, type ScriptIssue } from '../errors.js';
+import { ScriptLoadError, createScriptIssue, type ScriptIssue } from '../errors.js';
+import { currentLocale, withLocale, type Language, type MessageParams } from '../i18n.js';
 import { BUILTIN_EXECUTOR_IDS } from '../executor/configuration.js';
 import { agentCalls, literalEntries, literalText, property, type AnyNode } from '../script/ast.js';
 import { canonicalizeHarnessOptions } from '../script/canonical.js';
@@ -25,11 +26,16 @@ export interface ProposalReview {
  * and runtime settings placed where agent() ignores them.
  */
 export function reviewProposal(source: string, harnesses: readonly BuilderHarness[], defaultExecutor?: string,
+  allowed?: readonly string[], project?: { git: boolean }, locale: Language = currentLocale()): ProposalReview {
+  return withLocale(locale, () => reviewProposalLocalized(source, harnesses, defaultExecutor, allowed, project));
+}
+
+function reviewProposalLocalized(source: string, harnesses: readonly BuilderHarness[], defaultExecutor?: string,
   allowed?: readonly string[], project?: { git: boolean }): ProposalReview {
   let script: string;
   let program: AnyNode;
   try {
-    const options = { filename: 'proposition.js', knownExecutors: BUILTIN_EXECUTOR_IDS };
+    const options = { filename: 'proposition.js', knownExecutors: BUILTIN_EXECUTOR_IDS, locale: currentLocale() };
     analyzeScript(source, options);
     script = canonicalizeHarnessOptions(source);
     program = analyzeScript(script, options).program as unknown as AnyNode;
@@ -39,31 +45,34 @@ export function reviewProposal(source: string, harnesses: readonly BuilderHarnes
   }
 
   const issues: ScriptIssue[] = [];
-  const report = (node: AnyNode, message: string) => {
-    issues.push({ code: 'INVALID_OPTION', message, ...position(node) });
+  const report = (node: AnyNode, message: string, messageKey: string, params: MessageParams = {}) => {
+    issues.push(createScriptIssue('INVALID_OPTION', message, { messageKey, params, ...position(node) }));
   };
   for (const { call, options } of agentCalls(program)) {
     const isolation = property(options, 'isolation');
     if (project?.git === false && isolation !== undefined && literalText(isolation) === 'worktree') {
       report(isolation, 'isolation: "worktree" demande un dépôt Git, et le dossier du projet n’en est pas un. Retire isolation. '
-        + 'Si l’utilisateur tient à un worktree, dis-lui dans message de choisir le dépôt concerné comme dossier du projet.');
+        + 'Si l’utilisateur tient à un worktree, dis-lui dans message de choisir le dépôt concerné comme dossier du projet.', 'builder.review.worktree');
     }
     if (allowed !== undefined) {
       const choices = allowed.map((id) => `"${id}"`).join(', ');
       const executorNode = property(property(options, 'dw'), 'executor');
       const declared = literalText(executorNode);
-      const forbid = (node: AnyNode, message: string) => issues.push({ code: 'HARNESS_NOT_ALLOWED', message, ...position(node) });
+      const forbid = (node: AnyNode, message: string, messageKey: string, params: MessageParams = {}) => {
+        issues.push(createScriptIssue('HARNESS_NOT_ALLOWED', message, { messageKey, params, ...position(node) }));
+      };
       if (declared === undefined) {
+        const key = executorNode ? 'builder.review.computedHarness' : 'builder.review.missingHarness';
         forbid(executorNode ?? call, executorNode
           ? `Le harnais de cet agent est calculé. Écris dw: { executor: … } en toutes lettres, parmi ${choices}.`
-          : `Cet agent ne précise pas son harnais. Ajoute dw: { executor: … } parmi ${choices}.`);
+          : `Cet agent ne précise pas son harnais. Ajoute dw: { executor: … } parmi ${choices}.`, key, { choices });
       } else if (!allowed.includes(canonicalExecutorId(declared))) {
-        forbid(executorNode!, `Le harnais « ${declared} » n’a pas été choisi par l’utilisateur. Utilise ${choices}.`);
+        forbid(executorNode!, `Le harnais « ${declared} » n’a pas été choisi par l’utilisateur. Utilise ${choices}.`, 'builder.review.excludedHarness', { harness: declared, choices });
       }
     }
     for (const { name, key } of literalEntries(options) ?? []) {
-      if (name === 'harness' || name === 'executor') report(key, `« ${name} » est ignoré à cet endroit. Écris dw: { executor: "…" }.`);
-      if (name === 'permissions') report(key, '« permissions » est ignoré à cet endroit. Écris dw: { permissions: { mode: "…" } }.');
+      if (name === 'harness' || name === 'executor') report(key, `« ${name} » est ignoré à cet endroit. Écris dw: { executor: "…" }.`, 'builder.review.ignoredHarness', { name });
+      if (name === 'permissions') report(key, '« permissions » est ignoré à cet endroit. Écris dw: { permissions: { mode: "…" } }.', 'builder.review.ignoredPermissions');
     }
     const modelNode = property(options, 'model');
     const model = literalText(modelNode);
@@ -75,7 +84,7 @@ export function reviewProposal(source: string, harnesses: readonly BuilderHarnes
     const id = executorNode ? canonicalExecutorId(literalText(executorNode)!) : defaultExecutor;
     const models = harnesses.find((harness) => harness.id === id)?.models ?? [];
     if (models.length > 0 && !models.includes(model)) {
-      report(modelNode, `le modèle « ${model} » n’est pas proposé par ${id}. Utilise un identifiant exact de la liste ou retire model.`);
+      report(modelNode, `le modèle « ${model} » n’est pas proposé par ${id}. Utilise un identifiant exact de la liste ou retire model.`, 'builder.review.model', { model, harness: id ?? '' });
     }
   }
   return { script, issues };

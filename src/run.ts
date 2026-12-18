@@ -2,7 +2,8 @@ import { randomUUID } from 'node:crypto';
 import { readFile, realpath } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { serialize } from 'node:v8';
-import { WorkflowError, errorInfo, type ScriptIssue } from './errors.js';
+import { WorkflowError, errorInfo, resolveLanguage, type ScriptIssue } from './errors.js';
+import { currentLocale, localizeDescriptor, withLocale, type Language } from './i18n.js';
 import type { RunEventListener, RunStatus } from './events/types.js';
 import { createAuthorizer, validatePermissionsConfig, type PermissionsConfig } from './executor/authorization.js';
 import { FakeExecutor } from './executor/fake.js';
@@ -32,6 +33,7 @@ const DEFAULT_CLEANUP_TIMEOUT_MS = 15 * 1000;
 const MAX_TIMER_MS = 2_147_483_647;
 
 export interface RunWorkflowOptions {
+  locale?: Language;
   /** Script source. Exactly one of `script` and `scriptPath`. */
   script?: string;
   scriptPath?: string;
@@ -129,6 +131,10 @@ export class RunFailedError extends WorkflowError {
     super(status === 'aborted' ? 'ABORTED' : code, status === 'aborted' ? 'run aborted' : info.message, {
       name: 'RunFailedError',
       cause,
+      ...(status === 'aborted' || info.messageKey === undefined ? {} : { messageKey: info.messageKey }),
+      ...(status === 'aborted' || info.params === undefined ? {} : { params: info.params }),
+      origin: status === 'aborted' ? 'runtime' : info.origin ?? 'runtime',
+      locale: info.locale ?? currentLocale(),
     });
     this.runId = run.runId;
     this.executionId = run.events.executionId;
@@ -152,10 +158,16 @@ export class RunFailedError extends WorkflowError {
  * run started and failed or was aborted.
  */
 export async function runWorkflow(options: RunWorkflowOptions): Promise<RunResult> {
-  const settings = resolveSettings(options);
+  const locale = options.locale === undefined ? currentLocale() : resolveLanguage(options.locale);
+  delete process.env.DW_LANG;
+  return withLocale(locale, () => runWorkflowLocalized(options, locale));
+}
+
+async function runWorkflowLocalized(options: RunWorkflowOptions, locale: Language): Promise<RunResult> {
+  const settings = resolveSettings(options, locale);
   const timeoutMs = options.timeoutMs === undefined ? undefined : resolveTimeout(options.timeoutMs, 0, 'timeoutMs');
   const cleanupTimeoutMs = resolveTimeout(options.cleanupTimeoutMs, DEFAULT_CLEANUP_TIMEOUT_MS, 'cleanupTimeoutMs');
-  const script = await loadFromOptions(options);
+  const script = await loadFromOptions(options, locale);
   const context = await resolveJournalContext(settings, options.resumeContext);
   const contextKey = context?.key;
   if (context?.revision !== undefined) settings.worktreeRevision = context.revision;
@@ -181,6 +193,7 @@ export async function runWorkflow(options: RunWorkflowOptions): Promise<RunResul
   const startedAt = Date.now();
   run.events.emit({
     type: 'run.start',
+    locale,
     meta: script.meta,
     concurrency: settings.concurrency,
     maxAgents: settings.maxAgents,
@@ -248,7 +261,7 @@ export async function runWorkflow(options: RunWorkflowOptions): Promise<RunResul
     usage: { ...run.usage },
     agentCount: run.agentCount,
     durationMs: Date.now() - startedAt,
-    ...(outcome.status === 'completed' ? {} : { error: errorInfo(outcome.cause) }),
+    ...(outcome.status === 'completed' ? {} : { error: localizeDescriptor(errorInfo(outcome.cause), locale) }),
   });
   if (outcome.status !== 'completed') throw new RunFailedError(run, outcome.status, outcome.cause);
   return {
@@ -269,16 +282,25 @@ const MAX_FAILURE_TEXT = 4000;
 
 /** What the journal keeps of a failure: enough for a history to explain the run without its events. */
 function describeCause(cause: unknown): JournalFailure {
-  const { code, message } = cause instanceof ScriptRuntimeError ? cause.issue : errorInfo(cause);
+  const info = cause instanceof ScriptRuntimeError ? cause.issue : errorInfo(cause);
   const line = cause instanceof ScriptRuntimeError ? cause.issue.line : undefined;
+  const localized = localizeDescriptor({
+    ...(info.code === undefined ? {} : { code: info.code }),
+    message: info.message,
+    ...(info.localizedMessage === undefined ? {} : { localizedMessage: info.localizedMessage }),
+    ...(info.messageKey === undefined ? {} : { messageKey: info.messageKey }),
+    ...(info.params === undefined ? {} : { params: info.params }),
+    ...(info.origin === undefined ? {} : { origin: info.origin }),
+    ...(info.locale === undefined ? {} : { locale: info.locale }),
+  }, currentLocale(), info.origin ?? 'runtime');
   return {
-    ...(code === undefined ? {} : { code }),
-    message: message.length <= MAX_FAILURE_TEXT ? message : `${message.slice(0, MAX_FAILURE_TEXT)}...`,
+    ...localized,
+    message: info.message.length <= MAX_FAILURE_TEXT ? info.message : `${info.message.slice(0, MAX_FAILURE_TEXT)}...`,
     ...(line === undefined ? {} : { line }),
   };
 }
 
-function resolveSettings(options: RunWorkflowOptions): RunSettings {
+function resolveSettings(options: RunWorkflowOptions, locale: Language): RunSettings {
   const invalid = (message: string) => new WorkflowError('INVALID_RUN_OPTIONS', message);
   if ((options.script === undefined) === (options.scriptPath === undefined)) {
     throw invalid('pass exactly one of script and scriptPath');
@@ -309,6 +331,7 @@ function resolveSettings(options: RunWorkflowOptions): RunSettings {
   const permissionsConfig = simulated || options.permissionsConfig === undefined ? undefined : validatePermissionsConfig(options.permissionsConfig);
   return {
     runId,
+    locale,
     executors,
     simulated,
     ...(defaultExecutor === undefined ? {} : { defaultExecutor }),
@@ -424,10 +447,10 @@ function newRunId(): string {
   return `wf_${randomUUID().replaceAll('-', '').slice(0, 12)}`;
 }
 
-async function loadFromOptions(options: RunWorkflowOptions): Promise<LoadedScript> {
+async function loadFromOptions(options: RunWorkflowOptions, locale: Language): Promise<LoadedScript> {
   const known = options.knownExecutors === undefined ? {} : { knownExecutors: options.knownExecutors };
-  if (options.script !== undefined) return loadScript(options.script, { ...known, filename: 'inline-workflow.js' });
-  return loadScriptFile(options.scriptPath as string, known);
+  if (options.script !== undefined) return loadScript(options.script, { ...known, filename: 'inline-workflow.js', locale });
+  return loadScriptFile(options.scriptPath as string, { ...known, locale });
 }
 
 /** args are copied once on the host so that later mutations by the caller do not leak in. */

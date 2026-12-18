@@ -1,3 +1,4 @@
+import type { Diagnostic } from '../errors.js';
 import type { PermissionGap } from '../executor/permissions.js';
 import type { AgentPermissions, Effort, JsonSchema, Usage } from '../executor/types.js';
 
@@ -221,7 +222,7 @@ export interface JournalOutcome {
   attempts: number;
   /** Gaps actually reported for the live call, independent of a later executor's capabilities. */
   permissionGaps?: PermissionGap[];
-  error?: { code?: string; message: string };
+  error?: Diagnostic;
   harnessSession?: string;
   /**
    * The run stopped (aborted, failed, or the script returned) while the
@@ -232,10 +233,7 @@ export interface JournalOutcome {
 }
 
 /** Why a run failed, as shown to the user. */
-export interface JournalFailure {
-  code?: string;
-  message: string;
-  /** 1-based line of the script, when the failure comes from it. */
+export interface JournalFailure extends Diagnostic {
   line?: number;
 }
 
