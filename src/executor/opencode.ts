@@ -952,6 +952,8 @@ function assistantUsage(info: AssistantMessage): Usage {
 
 const CONNECTION_FAILURE = /cannot connect|unable to connect|connection (?:was )?(?:closed|reset|refused|error)|socket|certificate verification|fetch failed|ECONN|ENOTFOUND|ETIMEDOUT/i;
 
+const MODEL_NOT_INCLUDED = /not available (?:in|on|for) your (?:subscription|plan|tier)|subscription tier|(?:does not|doesn't) have access to (?:the |this )?model|model is not (?:available|enabled) for (?:your|this) (?:account|organization|plan)/i;
+
 /** Bun ends its network errors with advice for the developer who called fetch(). */
 function withoutFetchHint(message: string): string {
   return message.replace(/\s*For more information, pass `verbose: true`[\s\S]*$/, '');
@@ -968,6 +970,8 @@ export function openCodeError(raw: unknown): AgentError {
   if (status === undefined && (error.name === 'APIError' || error.name === 'UnknownError') && CONNECTION_FAILURE.test(message)) {
     return { code: 'PROVIDER', message, retryable: true };
   }
+  // The key works, this model does not come with the account: another key will not help, another model will.
+  if (MODEL_NOT_INCLUDED.test(message)) return { code: 'MODEL', message };
   switch (error.name) {
     case 'ProviderAuthError':
       return { code: 'AUTH', message };

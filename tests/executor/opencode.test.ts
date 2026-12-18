@@ -596,6 +596,10 @@ describe('OpenCode adapter: one agent', () => {
       .toEqual({ code: 'PROVIDER', message: closed, retryable: true });
     expect(openCodeError({ name: 'UnknownError', data: { message: 'unknown certificate verification error' } })).toMatchObject({ code: 'PROVIDER', retryable: true });
     expect(openCodeError({ name: 'UnknownError', data: { message: 'tool crashed' } }).code).toBe('AGENT_ERROR');
+    // Seen with a valid key on a provider plan that lacks the model: changing the key does not help.
+    expect(openCodeError({ name: 'APIError', data: { message: 'This model is not available in your subscription tier', statusCode: 403, isRetryable: false } }).code).toBe('MODEL');
+    expect(openCodeError({ name: 'ProviderAuthError', data: { providerID: 'mistral', message: 'This model is not available in your subscription tier' } }).code).toBe('MODEL');
+    expect(openCodeError({ name: 'APIError', data: { message: 'Invalid API key', statusCode: 401, isRetryable: false } }).code).toBe('AUTH');
     expect(openCodeError(undefined).code).toBe('AGENT_ERROR');
   });
 

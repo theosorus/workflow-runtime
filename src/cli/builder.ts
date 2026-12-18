@@ -43,6 +43,7 @@ Choix du harnais et du modèle
 - Quand l’utilisateur nomme un harnais pour tout le workflow (« que des Codex »), donne-le à tous les agents. Quand il le nomme pour un rôle ou une étape (« reviewer sur Claude Code »), donne-le aux agents de ce rôle. Son choix prévaut toujours sur le harnais qui t’exécute. Les autres agents prennent le harnais par défaut indiqué plus bas.
 - Écris l’identifiant en toutes lettres dans chaque appel, sans variable, fonction ni objet partagé. Le graphe affiche ainsi le harnais de chaque agent.
 - N’écris model que si l’utilisateur nomme un modèle, avec l’identifiant exact de la liste de son harnais. Sinon laisse model absent, le harnais prend son modèle par défaut.
+- Un même modèle peut être proposé par plusieurs fournisseurs, par exemple mistral/mistral-5-flash et openrouter/mistralai/mistral-5-flash. Dans OpenCode, le préfixe désigne le fournisseur, donc le compte et la clé utilisés. Si plusieurs identifiants correspondent au modèle nommé, prends le modèle par défaut du harnais quand il correspond, et laisse alors model absent. Sinon, demande lequel dans questions.
 - Si un harnais demandé ne figure pas parmi les harnais disponibles, écris-le quand même dans le script et signale-le dans message.
 - Préserve les harnais et modèles définis dans le script courant, sauf demande contraire.
 
