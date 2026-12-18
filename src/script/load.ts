@@ -1,7 +1,9 @@
 import { readFile } from 'node:fs/promises';
 import { basename, resolve } from 'node:path';
-import { parse, type Node, type Program } from 'acorn';
+import { parse, type Program } from 'acorn';
 import { ScriptLoadError, WorkflowError, type ScriptIssue } from '../errors.js';
+import { agentCalls, graphNodeId, isIdentifier, walk, type AnyNode } from './ast.js';
+import { checkDwOptions } from './dw-options.js';
 import { evaluateLiteral, position, validateMeta, type WorkflowMeta } from './meta.js';
 
 export interface LoadedScript {
@@ -17,25 +19,29 @@ export interface LoadedScript {
   filename: string;
   /** Absolute path, when the script was read from a file. */
   path?: string;
+  /** Graph node id of each direct agent() call, by "line:column" (1-based line, 0-based column). */
+  agentSites?: ReadonlyMap<string, string>;
 }
 
 export interface LoadScriptOptions {
   filename?: string;
   path?: string;
+  /** Executor ids a literal dw.executor may name. Without it, ids are only checked when the agent starts. */
+  knownExecutors?: readonly string[];
 }
 
-export type AnyNode = Node & Record<string, unknown>;
+export { scriptChildren, type AnyNode } from './ast.js';
 
 /**
  * Parses a workflow script and checks it before any agent can run: pure
- * literal meta, no module loading, no clock or randomness. All problems are
- * reported at once in a ScriptLoadError.
+ * literal meta, no module loading, no clock or randomness, valid literal `dw`
+ * options. All problems are reported at once in a ScriptLoadError.
  */
 export function loadScript(source: string, options: LoadScriptOptions = {}): LoadedScript {
   return analyzeScript(source, options).script;
 }
 
-function analyzeScript(source: string, options: LoadScriptOptions): { script: LoadedScript; program: Program } {
+export function analyzeScript(source: string, options: LoadScriptOptions): { script: LoadedScript; program: Program } {
   const filename = options.filename ?? (options.path ? basename(options.path) : 'workflow.js');
   if (typeof source !== 'string') {
     throw new ScriptLoadError(filename, [{ code: 'SCRIPT_SYNTAX', message: 'the script must be a string' }]);
@@ -108,6 +114,7 @@ function analyzeScript(source: string, options: LoadScriptOptions): { script: Lo
   }
 
   checkBody(program, issues);
+  checkDwOptions(program as unknown as AnyNode, issues, options.knownExecutors);
 
   if (issues.length > 0 || !meta || !metaExport) {
     throw new ScriptLoadError(filename, issues.length > 0 ? issues : [{ code: 'META_INVALID', message: 'invalid meta' }]);
@@ -119,14 +126,18 @@ function analyzeScript(source: string, options: LoadScriptOptions): { script: Lo
     source,
     filename,
     ...(options.path ? { path: options.path } : {}),
+    agentSites: new Map(agentCalls(program as unknown as AnyNode).flatMap(({ call }) => call.loc
+      ? [[`${call.loc.start.line}:${call.loc.start.column}`, graphNodeId('agent', call)] as const] : [])),
   } };
 }
 
-export async function loadScriptFile(path: string): Promise<LoadedScript> {
-  return (await analyzeScriptFile(path)).script;
+type FileScriptOptions = Pick<LoadScriptOptions, 'knownExecutors'>;
+
+export async function loadScriptFile(path: string, options: FileScriptOptions = {}): Promise<LoadedScript> {
+  return (await analyzeScriptFile(path, options)).script;
 }
 
-export async function analyzeScriptFile(path: string): Promise<{ script: LoadedScript; program: Program }> {
+export async function analyzeScriptFile(path: string, options: FileScriptOptions = {}): Promise<{ script: LoadedScript; program: Program }> {
   const absolute = resolve(path);
   let source: string;
   try {
@@ -134,7 +145,7 @@ export async function analyzeScriptFile(path: string): Promise<{ script: LoadedS
   } catch (error) {
     throw new WorkflowError('WORKFLOW_NOT_FOUND', `workflow script file not found: ${absolute}`, { cause: error });
   }
-  return analyzeScript(source, { path: absolute, filename: absolute });
+  return analyzeScript(source, { ...options, path: absolute, filename: absolute });
 }
 
 /**
@@ -187,32 +198,10 @@ function checkBody(program: Program, issues: ScriptIssue[]): void {
   });
 }
 
-function isIdentifier(node: AnyNode | undefined, name: string): boolean {
-  return node?.type === 'Identifier' && node['name'] === name;
-}
-
 function isProperty(member: AnyNode, name: string): boolean {
   const property = member['property'] as AnyNode;
   if (!member['computed']) return isIdentifier(property, name);
   return property.type === 'Literal' && property['value'] === name;
-}
-
-function walk(root: AnyNode, visit: (node: AnyNode) => void): void {
-  const stack: AnyNode[] = [root];
-  while (stack.length > 0) {
-    const node = stack.pop() as AnyNode;
-    visit(node);
-    for (const child of scriptChildren(node).reverse()) stack.push(child);
-  }
-}
-
-export function scriptChildren(node: AnyNode): AnyNode[] {
-  return Object.values(node).flatMap((value: unknown) => Array.isArray(value)
-    ? value.filter(isNode) : isNode(value) ? [value] : []);
-}
-
-function isNode(value: unknown): value is AnyNode {
-  return value !== null && typeof value === 'object' && typeof (value as { type?: unknown }).type === 'string';
 }
 
 /**

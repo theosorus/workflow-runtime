@@ -36,9 +36,12 @@ export const BOOTSTRAP_SOURCE = String.raw`(function installWorkflowGlobals(brid
   const RealDate = Date;
   const ReflectApply = Reflect.apply;
   const ReflectConstruct = Reflect.construct;
+  const deleteProperty = Reflect.deleteProperty;
+  const captureStackTrace = ErrorCtor.captureStackTrace;
   const defineProperty = ObjectCtor.defineProperty;
   const getOwnPropertyDescriptor = ObjectCtor.getOwnPropertyDescriptor;
   const getOwnPropertyNames = ObjectCtor.getOwnPropertyNames;
+  const getPrototypeOf = ObjectCtor.getPrototypeOf;
   const objectKeys = ObjectCtor.keys;
   const freeze = ObjectCtor.freeze;
   const isArray = ArrayCtor.isArray;
@@ -164,10 +167,59 @@ export const BOOTSTRAP_SOURCE = String.raw`(function installWorkflowGlobals(brid
     return text;
   }
 
+  // ---- where a hook is called from ----
+  // Position of the script frame that called the given hook, so that clients
+  // can match a call with its node in the static graph. The script may have
+  // set its own Error.prepareStackTrace or stackTraceLimit: ours are only in
+  // place during the capture. Only strings and numbers leave this function.
+  function firstFrame(error, frames) {
+    return frames[0];
+  }
+  function restoreProperty(key, descriptor) {
+    if (descriptor === undefined) deleteProperty(ErrorCtor, key);
+    else defineProperty(ErrorCtor, key, descriptor);
+  }
+  function frameBelow(hook) {
+    const holder = { __proto__: null };
+    const prepare = getOwnPropertyDescriptor(ErrorCtor, "prepareStackTrace");
+    const limit = getOwnPropertyDescriptor(ErrorCtor, "stackTraceLimit");
+    try {
+      defineHidden(ErrorCtor, "prepareStackTrace", firstFrame);
+      defineHidden(ErrorCtor, "stackTraceLimit", 1);
+      ReflectApply(captureStackTrace, ErrorCtor, [holder, hook]);
+      return holder.stack;
+    } finally {
+      restoreProperty("prepareStackTrace", prepare);
+      restoreProperty("stackTraceLimit", limit);
+    }
+  }
+  // Accessors read before the script can replace them.
+  let frameFile, frameLine, frameColumn;
+  try {
+    (function probe() {
+      const proto = getPrototypeOf(frameBelow(frameBelow));
+      frameFile = proto.getFileName;
+      frameLine = proto.getLineNumber;
+      frameColumn = proto.getColumnNumber;
+    })();
+  } catch (e) {}
+  function callSite(hook) {
+    try {
+      const frame = frameBelow(hook);
+      return [ReflectApply(frameFile, frame, []), ReflectApply(frameLine, frame, []), ReflectApply(frameColumn, frame, [])];
+    } catch (e) {
+      return [undefined, undefined, undefined];
+    }
+  }
+
   // ---- workflow hooks ----
   function agent(prompt, opts) {
+    const site = callSite(agent);
+    const file = site[0];
+    const line = site[1];
+    const column = site[2];
     return bridged(function (ok, fail) {
-      bridge.agent(prompt, opts, function (value) { ok(toRealm(value)); }, fail);
+      bridge.agent(prompt, opts, function (value) { ok(toRealm(value)); }, fail, file, line, column);
     });
   }
   function parallel(thunks) {

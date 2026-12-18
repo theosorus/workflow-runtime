@@ -106,6 +106,7 @@ export type {
   JournalCallIdentity,
   JournalDecision,
   JournalEntryRef,
+  JournalFailure,
   JournalHit,
   JournalOpenInfo,
   JournalOutcome,

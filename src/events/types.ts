@@ -29,6 +29,12 @@ export interface AgentCallRef {
   /** A simulation's declared executor, when the script chose another harness. */
   requestedExecutor?: string;
   model?: string;
+  /**
+   * Node of the static graph (`dw graph`) this call comes from, as
+   * "agent:<offset>". Absent when the call site is not a direct agent() call
+   * of the root script: an alias, agent passed as a callback, a child workflow.
+   */
+  node?: string;
 }
 
 export interface RunStartEvent {

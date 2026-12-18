@@ -78,6 +78,7 @@ export async function runAgent(
   scope: Scope,
   prompt: unknown,
   rawOptions: unknown,
+  node?: string,
 ): Promise<unknown> {
   if (typeof prompt !== 'string') {
     throw new WorkflowError('INVALID_ARGUMENT', 'agent() expects a prompt string as its first argument', { kind: 'TypeError' });
@@ -138,6 +139,8 @@ export async function runAgent(
     protocolVersion: profile.fingerprint === undefined ? executor.protocolVersion : `${executor.protocolVersion}:${profile.fingerprint}`,
     permissions: profile.permissions,
     ...(model === undefined ? {} : { model }),
+    // The policy of this harness only. Allowing another one must not discard the call.
+    ...(allowedModels === undefined ? {} : { allowedModels: [...allowedModels].sort() }),
     ...(options.effort === undefined ? {} : { effort: options.effort }),
     ...(schema === undefined ? {} : { schema: schema.schema }),
     ...(options.isolation === undefined ? {} : { isolation: options.isolation }),
@@ -158,6 +161,7 @@ export async function runAgent(
     ...requestedExecutor,
     ...(phase === undefined ? {} : { phase }),
     ...(model === undefined ? {} : { model }),
+    ...(node === undefined ? {} : { node }),
   };
   const journalCall: JournalCall = {
     runId: run.runId,

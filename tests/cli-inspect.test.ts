@@ -11,6 +11,26 @@ async function command(argv: string[]) {
 }
 
 describe('dw inspect', () => {
+  it('explains a failed run from its journal alone, with the script line', async () => {
+    await withTempDir(async (dir) => {
+      const file = join(dir, 'sample.js');
+      await writeFile(file, script("await agent('hello')\nconst options = { dw: { harnais: 'codex' } }\nreturn agent('second', options)"));
+      const failed = await command(['run', file, '--simulate', '--journal-dir', dir]);
+      expect(failed.code).toBe(1);
+      const { runId } = failed.value as { runId: string };
+      const failure = { code: 'INVALID_OPTION', message: expect.stringContaining('unknown option dw.harnais') };
+      const snapshot = await command(['inspect', runId, '--journal-dir', dir]);
+      expect(snapshot.value).toMatchObject({ generations: [{ status: 'failed', failure, durationMs: expect.any(Number) }] });
+      const history = await command(['runs', '--journal-dir', dir]);
+      expect(history.value).toMatchObject({ runs: [{ runId, status: 'failed', failure, simulated: true, executors: ['fake'] }] });
+
+      await writeFile(file, script("await agent('hello')\nthrow new TypeError('prévu')"));
+      const thrown = await command(['run', file, '--simulate', '--journal-dir', dir]);
+      const last = await command(['inspect', (thrown.value as { runId: string }).runId, '--journal-dir', dir]);
+      expect(last.value).toMatchObject({ generations: [{ failure: { code: 'SCRIPT_ERROR', message: 'TypeError · prévu', line: 3 } }] });
+    });
+  });
+
   it('reopens durable generations and includes result contents only on request', async () => {
     await withTempDir(async (dir) => {
       const file = join(dir, 'sample.js');

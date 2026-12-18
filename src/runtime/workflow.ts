@@ -66,7 +66,7 @@ export async function executeWorkflow(
     baseDir: script.path ? dirname(script.path) : run.cwd,
   };
   const holder: { sandbox?: Sandbox } = {};
-  const bridge = createBridge(run, instance, () => {
+  const bridge = createBridge(run, instance, script, () => {
     if (!holder.sandbox) throw new Error('sandbox not ready');
     return holder.sandbox;
   });
@@ -83,7 +83,7 @@ export async function executeWorkflow(
  * synchronously (call order), starts the operation, and settles the script
  * promise through the callbacks. Nothing settles once the run is stopped.
  */
-function createBridge(run: RunContext, instance: WorkflowInstance, sandbox: () => Sandbox): SandboxBridge {
+function createBridge(run: RunContext, instance: WorkflowInstance, script: LoadedScript, sandbox: () => Sandbox): SandboxBridge {
   const currentScope = () => run.scopes.current() ?? instance.rootScope;
 
   const settle = <T>(start: () => Promise<T>, ok: (value: T) => void, fail: (error: ErrorInfo) => void) => {
@@ -111,8 +111,11 @@ function createBridge(run: RunContext, instance: WorkflowInstance, sandbox: () =
   };
 
   return {
-    agent(prompt, opts, ok, fail) {
-      settle(() => runAgent(run, instance, currentScope(), prompt, opts), ok, fail);
+    agent(prompt, opts, ok, fail, file, line, column) {
+      // The static graph only describes the root script.
+      const node = !instance.isChild && file === script.filename && typeof column === 'number'
+        ? script.agentSites?.get(`${String(line)}:${column - 1}`) : undefined;
+      settle(() => runAgent(run, instance, currentScope(), prompt, opts, node), ok, fail);
     },
     parallel(thunks, ok, fail) {
       settle(() => runParallel(run, sandbox(), currentScope(), thunks), ok, fail);
@@ -203,15 +206,16 @@ async function runChildWorkflow(
 }
 
 async function resolveWorkflow(run: RunContext, parent: WorkflowInstance, ref: unknown): Promise<LoadedScript> {
+  const known = run.knownExecutors === undefined ? {} : { knownExecutors: run.knownExecutors };
   if (typeof ref === 'string') {
     const source = Object.prototype.hasOwnProperty.call(run.workflows, ref) ? run.workflows[ref] : undefined;
     if (!source) throw new WorkflowError('WORKFLOW_NOT_FOUND', `unknown workflow "${ref}"`);
-    if (typeof source.script === 'string') return loadScript(source.script, { filename: `workflow:${ref}` });
-    if (typeof source.scriptPath === 'string') return loadScriptFile(resolve(run.cwd, source.scriptPath));
+    if (typeof source.script === 'string') return loadScript(source.script, { ...known, filename: `workflow:${ref}` });
+    if (typeof source.scriptPath === 'string') return loadScriptFile(resolve(run.cwd, source.scriptPath), known);
     throw new WorkflowError('WORKFLOW_NOT_FOUND', `workflow "${ref}" has neither script nor scriptPath`);
   }
   if (ref !== null && typeof ref === 'object' && typeof (ref as { scriptPath?: unknown }).scriptPath === 'string') {
-    return loadScriptFile(resolve(parent.baseDir, (ref as { scriptPath: string }).scriptPath));
+    return loadScriptFile(resolve(parent.baseDir, (ref as { scriptPath: string }).scriptPath), known);
   }
   throw new WorkflowError('INVALID_ARGUMENT', 'workflow() expects a workflow name or { scriptPath }', { kind: 'TypeError' });
 }

@@ -34,6 +34,12 @@ export interface FileJournalOptions {
   /** Allow a resume after an unconfirmed stop once the caller has checked its effects. */
   acknowledgeUnconfirmed?: boolean;
   /**
+   * Resume as if an agent asked to be read-only never wrote. No harness can
+   * guarantee it (hooks, extensions), so this is the caller's decision. The
+   * journal keeps recording what is actually guaranteed.
+   */
+  trustReadOnly?: boolean;
+  /**
    * fsync after each batch of lines (default). Turning it off keeps the
    * order of lines but not their durability after a system crash: for tests
    * and throwaway runs only.
@@ -72,6 +78,7 @@ export class FileJournal implements Journal {
   readonly resume: boolean;
   private readonly sync: boolean;
   private readonly acknowledgeUnconfirmed: boolean;
+  private readonly trustReadOnly: boolean;
   private readonly observer: FileJournalObserver | undefined;
   private writer: LineWriter | undefined;
   private scheduler: ResumeScheduler | undefined;
@@ -92,6 +99,7 @@ export class FileJournal implements Journal {
     this.resume = options.resume ?? false;
     this.sync = options.sync ?? true;
     this.acknowledgeUnconfirmed = options.acknowledgeUnconfirmed ?? false;
+    this.trustReadOnly = options.trustReadOnly ?? false;
     this.observer = options.observer;
   }
 
@@ -116,7 +124,11 @@ export class FileJournal implements Journal {
 
   async begin(call: JournalCall): Promise<JournalDecision> {
     if (this.state !== 'open' || !this.scheduler) return { kind: 'live' };
-    return this.scheduler.decide(call);
+    return this.scheduler.decide(this.trusted(call));
+  }
+
+  private trusted<T extends { canWrite: boolean; content: JournalCall['content'] }>(call: T): T {
+    return this.trustReadOnly && call.canWrite && call.content.permissions.mode === 'read-only' ? { ...call, canWrite: false } : call;
   }
 
   async start(call: JournalCall): Promise<void> {
@@ -176,6 +188,8 @@ export class FileJournal implements Journal {
       await this.writer?.append({
         type: 'end',
         status: summary.status,
+        ...(summary.error === undefined ? {} : { error: summary.error }),
+        ...(summary.durationMs === undefined ? {} : { durationMs: summary.durationMs }),
         racyScopes: summary.racyScopes,
         ...(summary.unconfirmed === undefined ? {} : { unconfirmed: summary.unconfirmed }),
         ...(summary.childScripts === undefined ? {} : { childScripts: summary.childScripts }),
@@ -247,7 +261,7 @@ export class FileJournal implements Journal {
     // (a commit): compare with the state it left behind when it recorded it.
     const reference = previous === undefined ? undefined : resumeReference(previous);
     const contextChanged = run.contextKey !== undefined && run.contextKey !== reference;
-    const entries = contextChanged ? [] : state.entries;
+    const entries = contextChanged ? [] : state.entries.map((call) => this.trusted(call));
     const discarded = contextChanged ? { reason: 'context-changed' as const, entries: state.entries.length } : undefined;
     const resumed = { fromGeneration: this.generation - 1, entries: entries.length, ...(discarded === undefined ? {} : { discarded }) };
     const ranChildren = entries.some((call) => /(?:^|[/.])wf\d+(?:$|[/.])/.test(call.path));

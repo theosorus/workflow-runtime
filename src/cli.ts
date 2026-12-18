@@ -5,8 +5,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
-import { buildWorkflowTurn, createSimulatedBuilder, validateBuilderRequest } from './cli/builder.js';
-import { commandHelp, isCommand, type Command } from './cli/help.js';
+import { buildWorkflowTurn, validateBuilderRequest } from './cli/builder.js';
+import { createSimulatedBuilder } from './cli/builder-simulator.js';
+import { commandHelp, commandUsage, isCommand, type Command } from './cli/help.js';
 import { listWorkflowRuns } from './cli/history.js';
 import { renderHistory, renderInspection } from './cli/journal-view.js';
 import { prepareWorkflowResult } from './cli/json-result.js';
@@ -41,7 +42,7 @@ const DEFAULT_JOURNAL = '.dw/runs';
 type ProfileEnvironment = string | ((needed: boolean) => string | undefined);
 const commonFlags = ['help', 'format', 'json', 'no-color'];
 const executionFlags = ['args', 'executor', 'simulate', 'model', 'permissions', 'events', 'budget', 'concurrency',
-  'cwd', 'timeout-ms', 'fail-on-agent-error', 'journal-dir', 'resume-context', 'acknowledge-unconfirmed'];
+  'cwd', 'timeout-ms', 'fail-on-agent-error', 'journal-dir', 'resume-context', 'acknowledge-unconfirmed', 'trust-read-only'];
 const commandFlags: Record<Command, readonly string[]> = {
   run: [...executionFlags, 'resume', 'no-journal'],
   resume: executionFlags,
@@ -51,7 +52,7 @@ const commandFlags: Record<Command, readonly string[]> = {
   runs: ['journal-dir', 'limit'],
   check: [],
   graph: [],
-  builder: ['request', 'executor', 'model', 'permissions', 'budget', 'timeout-ms'],
+  builder: ['request', 'executor', 'model', 'permissions', 'budget', 'timeout-ms', 'cwd'],
   models: ['executor', 'timeout-ms'],
   init: [],
 };
@@ -95,7 +96,8 @@ export async function main(argv: string[], io: CliIo = defaultIo(), signal?: Abo
   const expected = command === 'init' || command === 'studio' ? [0, 1] : command === 'resume' ? [2]
     : command === 'runs' || command === 'demo' || command === 'builder' || command === 'models' ? [0] : [1];
   if (!expected.includes(length) || rest.length > 0) {
-    return commandError(io, 'Vérifie les arguments de la commande.', command);
+    const problem = length < Math.min(...expected) ? 'Il manque un argument' : 'Il y a un argument de trop';
+    return commandError(io, `${problem}. Attendu : ${commandUsage(command)}`, command);
   }
   if (command === 'studio') {
     if (parsed.values.json || (parsed.values.format !== undefined && parsed.values.format !== 'human')) {
@@ -104,7 +106,6 @@ export async function main(argv: string[], io: CliIo = defaultIo(), signal?: Abo
     return openStudio(io, first ?? process.cwd(), !parsed.values['no-color'], !parsed.values['no-mouse'], signal);
   }
   if (command === 'builder') {
-    if (format === 'ndjson') return commandError(io, 'Cette commande accepte human ou json.', command);
     return executeBuilder(parsed.values, { io, paint, format }, profileEnvironment, signal);
   }
   if (command === 'models') {
@@ -205,6 +206,7 @@ async function execute(
       ...('fixedCwd' in source ? { cwd: source.fixedCwd } : {}),
       executors,
       simulate,
+      knownExecutors: BUILTIN_EXECUTOR_IDS,
       defaultExecutor: ids[0] as string,
       ...(journalDir === undefined ? {} : { journalDir }),
       ...(values.resume === undefined ? {} : { resumeFrom: values.resume }),
@@ -295,17 +297,24 @@ async function executeModels(
 
 async function executeBuilder(
   values: Values,
-  { io, paint, format }: { io: CliIo; paint: Paint; format: 'human' | 'json' },
+  { io, paint, format }: { io: CliIo; paint: Paint; format: OutputFormat },
   profileEnvironment: ProfileEnvironment | undefined,
   signal?: AbortSignal,
 ): Promise<number> {
+  // Lines leave in order. A reader that went away stops the model call too.
+  const stream = new AbortController();
+  let lines = Promise.resolve();
+  const emit = (type: string, fields: object = {}) => {
+    lines = lines.then(async () => { await io.stdout(`${JSON.stringify({ version: 1, type: `builder.${type}`, ...fields })}\n`); })
+      .catch((error: unknown) => stream.abort(error));
+  };
   try {
     if (!values.request) throw new WorkflowError('INVALID_ARGUMENT', 'Fournis la conversation avec --request <json|@fichier>.');
     const [id] = values.executor ?? [];
     if (!id || values.executor?.length !== 1) throw new WorkflowError('INVALID_ARGUMENT', 'Choisis un harnais avec --executor <id>.');
     const requestedModel = values.model?.trim();
-    if ((values.model !== undefined || id !== 'fake') && !requestedModel) {
-      throw new WorkflowError('INVALID_ARGUMENT', 'Choisis un modèle avec --model <id>.');
+    if (values.model !== undefined && !requestedModel) {
+      throw new WorkflowError('INVALID_ARGUMENT', 'Indique un identifiant de modèle avec --model <id>, ou retire l’option.');
     }
     const policy = values.permissions === undefined ? undefined
       : validatePermissionsConfig(await readJson(values.permissions, '--permissions'));
@@ -313,15 +322,25 @@ async function executeBuilder(
     const request = validateBuilderRequest(await readJson(values.request, '--request'));
     const budget = positiveInteger(values.budget, '--budget');
     const timeoutMs = positiveInteger(values['timeout-ms'], '--timeout-ms');
+    const cwd = values.cwd;
+    if (cwd !== undefined && !(await stat(cwd).catch(() => undefined))?.isDirectory()) {
+      throw new WorkflowError('INVALID_ARGUMENT', '--cwd doit désigner un dossier existant.');
+    }
     const executor = id === 'fake' ? createSimulatedBuilder(request)
       : createBuiltinExecutor(id, profileConfiguration(profileEnvironment), { builder: true });
+    if (format === 'ndjson') emit('start');
     const reply = await buildWorkflowTurn(request, executor, {
       ...(model === undefined ? {} : { model }),
       ...(budget === undefined ? {} : { budget }),
       ...(timeoutMs === undefined ? {} : { timeoutMs }),
-      ...(signal === undefined ? {} : { signal }),
+      ...(cwd === undefined ? {} : { cwd }),
+      signal: signal === undefined ? stream.signal : AbortSignal.any([signal, stream.signal]),
+      ...(format === 'ndjson' ? { onProgress: ({ type, ...fields }) => emit(type, fields) } : {}),
     });
-    if (format === 'json') await io.stdout(`${JSON.stringify(reply, null, 2)}\n`);
+    if (format === 'ndjson') {
+      emit('result', reply);
+      await lines;
+    } else if (format === 'json') await io.stdout(`${JSON.stringify(reply, null, 2)}\n`);
     else {
       const lines = [terminalText(reply.message)];
       for (const question of reply.questions ?? []) {
@@ -337,8 +356,13 @@ async function executeBuilder(
     return 0;
   } catch (error) {
     const failure = describeFailure(error).error ?? { message: errorInfo(error).message };
-    await io.stdout(format === 'human' ? `\n${errorBlock(failure, paint)}\n`
-      : `${JSON.stringify({ version: 1, error: failure }, null, 2)}\n`);
+    if (format === 'ndjson') {
+      emit('result', { error: failure });
+      await lines;
+    } else {
+      await io.stdout(format === 'human' ? `\n${errorBlock(failure, paint)}\n`
+        : `${JSON.stringify({ version: 1, error: failure }, null, 2)}\n`);
+    }
     const reason: unknown = signal?.reason;
     return reason === 130 || reason === 143 ? reason : 1;
   }
@@ -392,7 +416,7 @@ async function auxiliary(
         break;
       }
       case 'graph': {
-        const graph = await describeWorkflowGraph(argument!);
+        const graph = await describeWorkflowGraph(argument!, { knownExecutors: BUILTIN_EXECUTOR_IDS });
         await send(graph, () => `${JSON.stringify(graph, null, 2)}\n`);
         break;
       }
@@ -441,6 +465,7 @@ function parse(argv: string[]) {
       resume: { type: 'string' },
       'resume-context': { type: 'string' },
       'acknowledge-unconfirmed': { type: 'boolean' },
+      'trust-read-only': { type: 'boolean' },
       help: { type: 'boolean', short: 'h' },
     },
   });
@@ -458,6 +483,8 @@ async function readOptions(values: ReturnType<typeof parse>['values']) {
   const acknowledgeUnconfirmed = values['acknowledge-unconfirmed'];
   const resumeContext = values['resume-context'];
   if (acknowledgeUnconfirmed && values.resume === undefined) throw new Error('--acknowledge-unconfirmed needs --resume');
+  const trustReadOnly = values['trust-read-only'];
+  if (trustReadOnly && values.resume === undefined) throw new Error('--trust-read-only needs --resume');
 
   const args = values.args === undefined ? undefined : await readJson(values.args, '--args');
   let permissionsConfig: PermissionsConfig | undefined;
@@ -482,6 +509,7 @@ async function readOptions(values: ReturnType<typeof parse>['values']) {
     ...(cwd === undefined ? {} : { cwd }),
     ...(timeoutMs === undefined ? {} : { timeoutMs }),
     ...(acknowledgeUnconfirmed === undefined ? {} : { acknowledgeUnconfirmed }),
+    ...(trustReadOnly === undefined ? {} : { trustReadOnly }),
     ...(resumeContext === undefined ? {} : { resumeContext }),
   };
 }

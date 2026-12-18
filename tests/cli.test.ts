@@ -32,7 +32,7 @@ describe('dw graph', () => {
       expect(nodes).toMatchObject([
         { kind: 'agent', title: 'Liste' },
         { kind: 'parallel', detail: 'Une branche par élément', children: [
-          { kind: 'lane', title: 'Pour chaque élément', children: [{ kind: 'agent', title: 'Agent · nom calculé' }] },
+          { kind: 'lane', title: 'Pour chaque élément', children: [{ kind: 'agent', title: '{label}' }] },
         ] },
         { kind: 'parallel', children: [{ kind: 'lane', children: [{ kind: 'phase' }, { kind: 'agent', title: 'Étudier' }] }] },
         { kind: 'agent', title: 'Appel immédiat' },

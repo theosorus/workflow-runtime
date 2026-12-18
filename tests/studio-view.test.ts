@@ -152,7 +152,7 @@ describe('Studio terminal rendering', () => {
       started: 3,
       reused: 1,
       incompleteTail: true,
-      unfinishedWriters: 1,
+      unfinishedWriters: 1, executors: ['fake'], usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
     } as const;
     const state = studio({
       tab: 'history',
@@ -177,7 +177,7 @@ describe('Studio terminal rendering', () => {
       tab: 'history',
       history: [{
         runId: 'wf_list', path: 'journal.jsonl', workflow: 'Wheel', status: 'completed', updatedAt: 1000,
-        started: 1, reused: 0, incompleteTail: false, unfinishedWriters: 0,
+        started: 1, reused: 0, incompleteTail: false, unfinishedWriters: 0, executors: ['fake'], usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
       }],
     });
     const wide = renderStudio(state, { columns: 100, rows: 24 }, false);

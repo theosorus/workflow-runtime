@@ -4,7 +4,7 @@ import type { PermissionGap } from '../executor/permissions.js';
 import type { RunStatus } from '../events/types.js';
 import { FileJournal } from './file-journal.js';
 import { readJournal } from './format.js';
-import type { JournalDiscard } from './types.js';
+import type { JournalDiscard, JournalFailure } from './types.js';
 
 export interface InspectRunOptions {
   journalDir: string;
@@ -24,6 +24,9 @@ export interface RunInspection {
     started: number;
     reused: number;
     status?: RunStatus;
+    /** Why this generation failed. Older journals do not record it. */
+    failure?: JournalFailure;
+    durationMs?: number;
     unconfirmed?: boolean;
     discarded?: JournalDiscard;
   }>;
@@ -57,11 +60,13 @@ export async function inspectWorkflowRun({ journalDir, runId, includeResults = f
     version: 1,
     runId,
     incompleteTail: state.validLength < state.size,
-    generations: state.generations.map(({ generation, executionId, simulated, workflow, started, reused, status, unconfirmed, discarded }) => ({
+    generations: state.generations.map(({ generation, executionId, simulated, workflow, started, reused, status, failure, durationMs, unconfirmed, discarded }) => ({
       generation, workflow, started, reused,
       ...(executionId === undefined ? {} : { executionId }),
       ...(simulated === undefined ? {} : { simulated }),
       ...(status === undefined ? {} : { status }),
+      ...(failure === undefined ? {} : { failure }),
+      ...(durationMs === undefined ? {} : { durationMs }),
       ...(unconfirmed === undefined ? {} : { unconfirmed }),
       ...(discarded === undefined ? {} : { discarded }),
     })),

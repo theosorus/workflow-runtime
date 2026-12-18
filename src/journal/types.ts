@@ -98,6 +98,8 @@ export interface JournalCallContent {
   protocolVersion: string;
   /** Effective model: the requested one, or the configured default model. */
   model?: string;
+  /** Models the policy allows on this executor, sorted. Absent when unrestricted. */
+  allowedModels?: string[];
   effort?: Effort;
   schema?: JsonSchema;
   isolation?: 'worktree';
@@ -229,9 +231,21 @@ export interface JournalOutcome {
   interrupted?: boolean;
 }
 
+/** Why a run failed, as shown to the user. */
+export interface JournalFailure {
+  code?: string;
+  message: string;
+  /** 1-based line of the script, when the failure comes from it. */
+  line?: number;
+}
+
 export interface JournalRunSummary {
   runId: string;
   status: 'completed' | 'failed' | 'aborted';
+  /** Cause of a failed run. */
+  error?: JournalFailure;
+  /** Time spent in this execution of the run. */
+  durationMs?: number;
   /** Scopes whose call order depended on response times (hand-written concurrency). */
   racyScopes: string[];
   /** An executor's stop could not be confirmed. */

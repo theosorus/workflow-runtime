@@ -86,6 +86,8 @@ export interface RunSettings {
   cwd: string;
   worktreeRevision?: string;
   workflows: Record<string, WorkflowSource>;
+  /** Executor ids a literal dw.executor may name in a child workflow. */
+  knownExecutors?: readonly string[];
 }
 
 /**
@@ -107,6 +109,7 @@ export class RunContext {
   readonly budgetTotal: number | null;
   readonly cwd: string;
   readonly workflows: Record<string, WorkflowSource>;
+  readonly knownExecutors: readonly string[] | undefined;
 
   agentCount = 0;
   /** Issue order of agent calls, cached and live. */
@@ -146,6 +149,7 @@ export class RunContext {
     this.cwd = settings.cwd;
     this.worktrees = new WorktreeManager(settings.worktreeRevision);
     this.workflows = settings.workflows;
+    this.knownExecutors = settings.knownExecutors;
     this.fatal = new Promise<never>((_, reject) => {
       this.rejectFatal = reject;
     });

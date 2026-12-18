@@ -144,6 +144,16 @@ describe('Codex adapter', () => {
     expect(types.indexOf('agent.end')).toBeGreaterThan(types.indexOf('agent.usage'));
   }));
 
+  it('lets Codex pick its model when every model is allowed', () => withCodex(async (executor, cwd) => {
+    const result = await runWorkflow({
+      script: script("return await agent('ping')"), cwd, executors: [executor],
+      permissionsConfig: { executors: { codex: { enabled: true, models: '*' } } },
+    });
+    // The fixture answers with its own model only when the request names none.
+    expect(result.agents[0]?.harness).toMatchObject({ model: 'codex-test' });
+    expect(result.agents[0]).not.toHaveProperty('model');
+  }));
+
   it('interrupts a running turn and keeps the usage already reported', () => withCodex(async (executor, cwd) => {
     const abort = new AbortController();
     const result = await executor.run(request(cwd, 'interrupt', { signal: abort.signal }), context(() => abort.abort()));

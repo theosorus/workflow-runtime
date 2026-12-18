@@ -60,7 +60,9 @@ describe('journal file', () => {
       expect(all[2]).toMatchObject({ seq: 0, status: 'ok', value: 'R:plan', usage: { output: 5 }, attempts: 1 });
       expect(all[3]).toMatchObject({ seq: 1, slot: 'a1', canWrite: true });
       // Outside a Git repository the context cannot move: the end matches the start.
-      expect(all[5]).toEqual({ type: 'end', status: 'completed', racyScopes: [], contextKey: all[0]?.['contextKey'] });
+      expect(all[5]).toEqual({
+        type: 'end', status: 'completed', racyScopes: [], contextKey: all[0]?.['contextKey'], durationMs: expect.any(Number),
+      });
       const mode = (await stat(join(dir, 'wf_journal1', 'journal.jsonl'))).mode & 0o777;
       expect(mode).toBe(0o600);
     });

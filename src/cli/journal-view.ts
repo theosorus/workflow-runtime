@@ -1,4 +1,5 @@
 import type { RunInspection } from '../journal/inspect.js';
+import type { JournalFailure } from '../journal/types.js';
 import type { WorkflowRunHistoryEntry } from './history.js';
 import { clip, count, heading, indent, oneLine, shellArg, terminalText, textBlock, type Paint, type Tone } from './terminal.js';
 
@@ -28,6 +29,7 @@ export function renderHistory(entries: WorkflowRunHistoryEntry[], journalDir: st
       ? `  ·  ${count(entry.started)} lancé(s)  ·  ${count(entry.reused)} repris` : '';
     const mode = 'simulated' in entry && entry.simulated ? '  ·  Simulation' : '';
     lines.push(`     ${status}${mode}  ·  ${date.format(entry.updatedAt)}${journal}`);
+    if ('failure' in entry && entry.failure) lines.push(`     ${failureLine(entry.failure)}`);
     if ('unfinishedWriters' in entry && entry.unfinishedWriters > 0) {
       lines.push(`     ${count(entry.unfinishedWriters)} écriture(s) sans résultat durable`);
     }
@@ -44,6 +46,10 @@ export function renderHistory(entries: WorkflowRunHistoryEntry[], journalDir: st
   return lines.join('\n') + '\n';
 }
 
+function failureLine({ line, message }: JournalFailure): string {
+  return clip(`${line === undefined ? '' : `Ligne ${line} · `}${oneLine(message)}`, 140);
+}
+
 export function renderInspection(snapshot: RunInspection, paint: Paint): string {
   const lines = ['', heading(paint, `Run ${oneLine(snapshot.runId)}`)];
   if (snapshot.incompleteTail) lines.push(`  ${paint('!', 'warning')} La dernière ligne du journal est incomplète.`);
@@ -55,6 +61,7 @@ export function renderInspection(snapshot: RunInspection, paint: Paint): string 
     const mode = generation.simulated ? '  ·  Simulation' : '';
     lines.push(`  ${paint(icon, tone)}  #${generation.generation}  ${oneLine(generation.workflow)}  ·  ${status}${mode}  ·  ${metrics}`);
     if (generation.executionId) lines.push(`     ${paint(oneLine(generation.executionId), 'subtle')}`);
+    if (generation.failure) lines.push(`     ${failureLine(generation.failure)}`);
     if (generation.discarded) lines.push(`     ${count(generation.discarded.entries)} entrée(s) écartée(s) après un changement de contexte.`);
   }
   lines.push('', heading(paint, 'Appels conservés'));

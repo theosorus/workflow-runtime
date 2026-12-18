@@ -1,0 +1,63 @@
+import { ScriptLoadError, type ScriptIssue } from '../errors.js';
+import { BUILTIN_EXECUTOR_IDS } from '../executor/configuration.js';
+import { agentCalls, literalEntries, literalText, property, type AnyNode } from '../script/ast.js';
+import { canonicalizeHarnessOptions } from '../script/canonical.js';
+import { canonicalExecutorId } from '../script/dw-options.js';
+import { analyzeScript } from '../script/load.js';
+import { position } from '../script/meta.js';
+
+/** A harness the workflow may run on, and the models the client knows for it. */
+export interface BuilderHarness {
+  id: string;
+  models?: string[];
+  defaultModel?: string;
+}
+
+export interface ProposalReview {
+  /** Canonical source. Absent when the runtime refuses to load the script. */
+  script?: string;
+  issues: ScriptIssue[];
+}
+
+/**
+ * Checks a script written by the builder. Beyond the loader's own checks it
+ * reports what would only show later: a model the harness does not offer,
+ * and runtime settings placed where agent() ignores them.
+ */
+export function reviewProposal(source: string, harnesses: readonly BuilderHarness[], defaultExecutor?: string): ProposalReview {
+  let script: string;
+  let program: AnyNode;
+  try {
+    const options = { filename: 'proposition.js', knownExecutors: BUILTIN_EXECUTOR_IDS };
+    analyzeScript(source, options);
+    script = canonicalizeHarnessOptions(source);
+    program = analyzeScript(script, options).program as unknown as AnyNode;
+  } catch (error) {
+    if (!(error instanceof ScriptLoadError)) throw error;
+    return { issues: error.issues };
+  }
+
+  const issues: ScriptIssue[] = [];
+  const report = (node: AnyNode, message: string) => {
+    issues.push({ code: 'INVALID_OPTION', message, ...position(node) });
+  };
+  for (const { options } of agentCalls(program)) {
+    for (const { name, key } of literalEntries(options) ?? []) {
+      if (name === 'harness' || name === 'executor') report(key, `« ${name} » est ignoré à cet endroit. Écris dw: { executor: "…" }.`);
+      if (name === 'permissions') report(key, '« permissions » est ignoré à cet endroit. Écris dw: { permissions: { mode: "…" } }.');
+    }
+    const modelNode = property(options, 'model');
+    const model = literalText(modelNode);
+    if (modelNode === undefined || model === undefined) continue;
+    const dw = property(options, 'dw');
+    const executorNode = property(dw, 'executor');
+    // A computed harness cannot be matched with a list of models.
+    if (executorNode ? literalText(executorNode) === undefined : dw !== undefined && !literalEntries(dw)) continue;
+    const id = executorNode ? canonicalExecutorId(literalText(executorNode)!) : defaultExecutor;
+    const models = harnesses.find((harness) => harness.id === id)?.models ?? [];
+    if (models.length > 0 && !models.includes(model)) {
+      report(modelNode, `le modèle « ${model} » n’est pas proposé par ${id}. Utilise un identifiant exact de la liste ou retire model.`);
+    }
+  }
+  return { script, issues };
+}

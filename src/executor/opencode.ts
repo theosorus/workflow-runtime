@@ -191,9 +191,17 @@ export function translateOpenCodePermissions(permissions: AgentPermissions): Ope
  * disables them: never wider than the agent), then repeats the agent's own
  * rules for those tools and for external_directory, so that their finer
  * rules (an .env file that asks) still apply.
+ *
+ * Nobody can answer during a run, so "ask" becomes "deny". A refused request
+ * ends the whole turn without an answer (SessionProcessor.failToolCall sets
+ * `blocked` on RejectedError), while a denied call is an error the agent reads
+ * and works around. Read in the opencode 1.18.31 bundle on 2026-12-17.
  */
-export function openCodeSessionRules(plan: OpenCodePermissionPlan, agentRules: PermissionRule[]): PermissionRule[] {
-  const rules: PermissionRule[] = NO_HUMAN_KEYS.map((permission) => ({ permission, pattern: '*', action: 'deny' }));
+export function openCodeSessionRules(plan: OpenCodePermissionPlan, inherited: PermissionRule[]): PermissionRule[] {
+  const agentRules = inherited.map((rule): PermissionRule => rule.action === 'ask' ? { ...rule, action: 'deny' } : rule);
+  // Without a restriction, the agent's rules are repeated only when one of them changed.
+  const rules: PermissionRule[] = !plan.restrictive && inherited.some((rule) => rule.action === 'ask') ? [...agentRules] : [];
+  rules.push(...NO_HUMAN_KEYS.map((permission): PermissionRule => ({ permission, pattern: '*', action: 'deny' })));
   if (plan.restrictive) {
     rules.push({ permission: '*', pattern: '*', action: 'deny' });
     rules.push({ permission: STRUCTURED_OUTPUT_TOOL, pattern: '*', action: 'allow' });
@@ -216,6 +224,17 @@ export function openCodeSessionRules(plan: OpenCodePermissionPlan, agentRules: P
   }
   for (const key of plan.deny) rules.push({ permission: key, pattern: '*', action: 'deny' });
   return rules;
+}
+
+/** Tools the plan leaves available but that the agent's configuration submits to an approval. */
+export function openCodeApprovalTools(plan: OpenCodePermissionPlan, agentRules: PermissionRule[]): string[] {
+  const names = new Set(agentRules.filter((rule) => rule.action === 'ask' && rule.pattern === '*').map((rule) => rule.permission));
+  return [...names].filter((name) => {
+    // Both guard a situation, not a tool: a denied call says enough.
+    if (name === 'external_directory' || name === 'doom_loop' || plan.deny.includes(name)) return false;
+    if (plan.restrictive && !plan.grant.some((key) => wildcardMatch(key, name))) return false;
+    return agentRules.findLast((rule) => rule.pattern === '*' && wildcardMatch(name, rule.permission))?.action === 'ask';
+  });
 }
 
 /** Same test as OpenCode's Permission.disabled for one permission key. */
@@ -452,6 +471,11 @@ class OpenCodeHub {
     };
     try {
       const permission = openCodeSessionRules(plan, agent.permission);
+      const approvals = openCodeApprovalTools(plan, agent.permission);
+      if (approvals.length > 0) ctx.onActivity({
+        kind: 'notice', level: 'warning', code: 'APPROVAL_DENIED',
+        message: `OpenCode demande une approbation pour ${approvals.join(', ')}. Personne ne peut répondre pendant un run : refusé.`,
+      });
       if (request.allowedModels !== undefined) permission.push({ permission: 'task', pattern: '*', action: 'deny' });
       if (request.mcpServers !== undefined) {
         const list = this.api.mcpNames;
@@ -570,6 +594,7 @@ class SessionWatcher {
   private readonly completedReplies = new Set<string>();
   private nextApprovalCheck = 0;
   private sessionError: unknown;
+  private refusedPermission = false;
   private wake: (() => void) | undefined;
 
   constructor(
@@ -594,7 +619,7 @@ class SessionWatcher {
       case 'session.status': {
         const status = payload.properties.status;
         if (status.type === 'retry') {
-          this.ctx.onActivity({ kind: 'notice', level: 'warning', code: 'API_RETRY', message: `OpenCode retry ${status.attempt}: ${status.message}` });
+          this.ctx.onActivity({ kind: 'notice', level: 'warning', code: 'API_RETRY', message: `OpenCode retry ${status.attempt}: ${withoutFetchHint(status.message)}` });
         } else if (status.type === 'idle' && sessionID === this.root) {
           this.wake?.();
         }
@@ -636,6 +661,7 @@ class SessionWatcher {
       : this.hub.api.rejectQuestion({ requestID, sessionID, directory, v2 }, signal))
       .then(() => {
         this.completedReplies.add(key);
+        if (kind === 'permission') this.refusedPermission = true;
         this.ctx.onActivity({
           kind: 'notice',
           level: 'warning',
@@ -678,7 +704,7 @@ class SessionWatcher {
       }
     } else if (part.type === 'retry') {
       if (this.once(`retry:${part.id}`)) {
-        this.ctx.onActivity({ kind: 'notice', level: 'warning', code: 'API_RETRY', message: `provider error, attempt ${part.attempt}: ${part.error.data.message}` });
+        this.ctx.onActivity({ kind: 'notice', level: 'warning', code: 'API_RETRY', message: `provider error, attempt ${part.attempt}: ${withoutFetchHint(part.error.data.message)}` });
       }
     }
   }
@@ -746,7 +772,9 @@ class SessionWatcher {
       readFailures = 0;
       idleChecks++;
       if (this.sessionError !== undefined && idleChecks >= 3) return { messages, error: openCodeError(this.sessionError) };
-      if (idleChecks >= 30) throw new Error('the OpenCode session went idle without answering');
+      // OpenCode ends the turn on a refused approval: nothing more will come.
+      if (this.refusedPermission && idleChecks >= 5) throw new Error('OpenCode a arrêté cet agent après le refus d’une approbation, sans réponse de sa part');
+      if (idleChecks >= 30) throw new Error('OpenCode s’est arrêté sans donner de réponse');
     }
   }
 
@@ -922,11 +950,24 @@ function assistantUsage(info: AssistantMessage): Usage {
   };
 }
 
+const CONNECTION_FAILURE = /cannot connect|unable to connect|connection (?:was )?(?:closed|reset|refused|error)|socket|certificate verification|fetch failed|ECONN|ENOTFOUND|ETIMEDOUT/i;
+
+/** Bun ends its network errors with advice for the developer who called fetch(). */
+function withoutFetchHint(message: string): string {
+  return message.replace(/\s*For more information, pass `verbose: true`[\s\S]*$/, '');
+}
+
 /** AssistantMessage.error and session.error, in the executor's error codes. */
 export function openCodeError(raw: unknown): AgentError {
   const error = (raw ?? {}) as { name?: unknown; data?: Record<string, unknown> };
   const data = error.data ?? {};
-  const message = typeof data['message'] === 'string' && data['message'] !== '' ? data['message'] : String(error.name ?? 'OpenCode error');
+  const message = typeof data['message'] === 'string' && data['message'] !== ''
+    ? withoutFetchHint(data['message']) : String(error.name ?? 'OpenCode error');
+  const status = typeof data['statusCode'] === 'number' ? data['statusCode'] : undefined;
+  // No HTTP answer at all: the provider was never reached, the agent did nothing wrong.
+  if (status === undefined && (error.name === 'APIError' || error.name === 'UnknownError') && CONNECTION_FAILURE.test(message)) {
+    return { code: 'PROVIDER', message, retryable: true };
+  }
   switch (error.name) {
     case 'ProviderAuthError':
       return { code: 'AUTH', message };
@@ -941,7 +982,6 @@ export function openCodeError(raw: unknown): AgentError {
     case 'MessageOutputLengthError':
       return { code: 'OUTPUT_LENGTH', message };
     case 'APIError': {
-      const status = typeof data['statusCode'] === 'number' ? data['statusCode'] : undefined;
       const retryable = data['isRetryable'] === true;
       if (status === 429) {
         const resetsAt = retryAfter(data['responseHeaders']);

@@ -54,11 +54,19 @@ dw builder --request '{"messages":[{"role":"user","content":"Prépare une checkl
   --executor fake --format json
 ```
 
-Chaque tour reçoit un objet JSON avec `messages` (objets `role: "user" | "assistant"` et `content`, le dernier message venant de l’utilisateur), `size` (`unrestricted`, `small`, `medium` ou `large`) et `clarify` (booléen). Ajoute `script` pour fournir le brouillon courant et `constraints` pour transmettre une liste d’exigences. Les directives de taille conseillent le builder. Le client renvoie l’historique au tour suivant pour permettre la discussion et les révisions.
+Chaque tour reçoit `messages`, `size` et `clarify`. Chaque message indique un `role` (`user` ou `assistant`) et un `content`. Termine par un message utilisateur. La taille conseillée peut être `unrestricted`, `small`, `medium` ou `large`. Tu peux fournir le brouillon dans `script` et une liste de contraintes dans `constraints`.
 
-La réponse `version: 1` contient `message` et `usage` pour le tour. Le champ `script` contient une proposition complète passée au contrôle statique de `dw`. `issues` donne les diagnostics d’une proposition rejetée, et `warnings` liste les écarts de permissions du harnais. En cas d’échec du tour, la réponse contient `error`. Lance un script accepté avec `dw run`.
+Avec `clarify: true`, le premier tour demande des précisions. La réponse peut contenir `questions`, une liste de une à trois entrées `{ prompt, choices }`. Chaque question propose deux à quatre réponses. Affiche-les comme boutons et laisse une saisie libre. Au tour suivant, renvoie la conversation, l’introduction de l’assistant, les questions et les réponses dans le texte des messages. Le simulateur conserve la demande initiale avec les précisions.
 
-Pour un tour réel, sélectionne le harnais avec `--executor` et son modèle avec `--model`. `--permissions` applique l’autorisation de modèles du lancement. Tu peux transmettre une requête sauvegardée dans un fichier avec `--request @conversation.json`.
+Le champ `harnesses` décrit les harnais disponibles pour exécuter le workflow, par exemple `[{"id":"codex","models":["gpt-…"],"defaultModel":"gpt-…"},{"id":"claude-code"}]`. Quand l’utilisateur nomme un harnais pour tout le workflow ou pour un rôle, le Builder l’écrit dans `dw.executor` pour les agents concernés. Son choix prévaut sur le harnais du Builder. Le champ `model` n’apparaît dans le script que si l’utilisateur nomme un modèle. Le simulateur reconnaît aussi les harnais nommés et propose un agent pour chacun.
+
+Avec `readOnly: true`, le Builder demande `dw.permissions.mode: "read-only"` pour les agents du script. Le simulateur l’ajoute à son exemple. Pour un tour avec un vrai modèle, le Builder demande également de renseigner `dw.executor` avec son propre harnais lorsque le script ne fait aucun choix explicite. Vérifie la proposition et applique aussi la politique du workflow au lancement. Les limites effectives restent propres à chaque harnais.
+
+La réponse `version: 1` contient `message` et `usage`. Un tour de clarification ne renvoie aucun script. Lorsqu’une proposition passe le contrôle statique, `script` contient le JavaScript complet. Si le script est refusé ou demande un modèle absent de `harnesses`, le Builder le fait corriger par le modèle, deux fois au maximum, et `usage` cumule ces tentatives. `issues` contient les diagnostics qui subsistent. Un script que le runtime sait charger accompagne alors ses diagnostics, un script refusé est omis. `warnings` donne les écarts de permissions du harnais d’écriture, `model` le modèle qui a répondu lorsque le harnais l’indique. Le champ `error` décrit un échec du tour. L’exécution du workflow créé passe par `dw run`.
+
+Avec `--format ndjson`, le tour émet une ligne `builder.start`, des lignes `builder.activity` (`attempt`, `activity`) et `builder.repair` (`attempt`, `issues`) avant chaque correction, puis une seule ligne finale `builder.result` avec les champs de la réponse ou `error`. Chaque ligne porte `version: 1`.
+
+Pour un tour réel, sélectionne le harnais avec `--executor` et, si tu veux, son modèle avec `--model`. Sans modèle, le harnais utilise son réglage par défaut. `--permissions` applique l’autorisation de modèles du lancement. Tu peux transmettre une requête sauvegardée dans un fichier avec `--request @conversation.json`.
 
 ### Découvrir les modèles d’un harnais
 
@@ -86,6 +94,15 @@ dw run workflow.js --executor opencode \
 
 Pour Codex, installe `codex` sur le `PATH` et configure ton compte ou ton fournisseur dans Codex. L’API TypeScript expose `CodexExecutor` avec les options `executable` et `env`. [Fonctionnement de l’adaptateur Codex](docs/harnesses.md#codex)
 
+Dans un script, chaque agent peut choisir son harnais avec `dw.executor`. `dw.harness` est accepté comme alias.
+
+```js
+const audit = await agent("Audite le README.", { label: "Auditer", dw: { executor: "codex", permissions: { mode: "read-only" } } });
+return await agent("Relis cet audit : " + audit, { label: "Relire", dw: { executor: "claude-code" } });
+```
+
+`dw check`, `dw graph` et `dw run` refusent une option `dw` littérale invalide avant de lancer un agent, avec la ligne et une suggestion. Dans une politique `--permissions`, `"models": "*"` sans `defaultModel` laisse chaque harnais choisir son modèle par défaut.
+
 ### Retrouver et reprendre un run
 
 ```sh
@@ -97,9 +114,15 @@ dw resume wf_xxxxxxxxxxxx workflow.js
 
 En format humain, `dw run` enregistre le run dans `.dw/runs/<runId>/journal.jsonl`. Passe `--journal-dir <dossier>` pour choisir un autre emplacement. `dw runs`, `dw inspect` et `dw resume` utilisent aussi `.dw/runs` par défaut. `dw inspect` relit les générations et les appels du journal. `--results` ajoute les résultats des appels réussis.
 
+En JSON, un run échoué porte `failure` (`code`, `message`, `line`) dans `dw runs` et dans la génération concernée de `dw inspect`. `dw runs` ajoute `executors`, les harnais demandés ou utilisés, ainsi que `durationMs` et `usage` pour la dernière génération. Le champ `error` de `dw runs` reste réservé aux journaux illisibles. Les journaux écrits avant le 17 décembre 2026 ne contiennent ni `failure` ni `durationMs`.
+
+En JSON, `replayEntries[].permissionGaps` conserve les limites de permissions signalées lors d’un appel. Chaque entrée contient `kind`, `message` et parfois `tools`. La reprise d’un résultat en cache les restitue sur l’événement `agent.cached` dans `originalPermissionGaps`. Elles décrivent l’appel initial. La reprise n’engage aucun outil ni coût supplémentaire pour cet appel. Certains anciens journaux ne contiennent pas ces champs.
+
 `dw resume` relance le script sous le même identifiant et applique les règles d’invalidation D15. Pour reprendre à l’identique, réutilise le dossier de travail, les arguments, le harnais et le modèle du lancement. Si tu as utilisé un journal personnalisé, repasse son chemin aux commandes de suivi. [Journal et reprise](docs/architecture.md#journal-et-reprise)
 
 La reprise compare le dossier canonique et sa révision Git avec l’état laissé par le run précédent : un commit fait par ses agents garde le cache, un commit fait ensuite l’écarte. Utilise `--resume-context <id>` pour versionner un profil de harnais ou un ensemble d’entrées qui change sans nouveau commit Git. Après un arrêt non confirmé, inspecte les effets du run avant d’utiliser `--acknowledge-unconfirmed`.
+
+Aucun des trois harnais ne garantit la lecture seule, car un hook ou une extension peut encore écrire. Par prudence, la reprise relance donc aussi les agents qui ont tourné en même temps qu’un agent à refaire. `--trust-read-only` fait confiance au mode `read-only` demandé par le script et garde leurs réponses. Seuls les agents en échec ou modifiés, et ceux qui utilisent leur réponse, repartent.
 
 Pour consulter ou reprendre un run via l’ancienne syntaxe, tu peux aussi utiliser `dw run workflow.js --journal-dir .dw/runs --resume wf_xxxxxxxxxxxx`. En JSON ou NDJSON, indique explicitement le journal avec cette syntaxe. Pour exécuter un script en mode humain sans journal, passe `--no-journal`.
 
@@ -124,11 +147,24 @@ Pour enregistrer un nouveau run en format machine, utilise `dw run` avec `--jour
 
 `--budget <jetons>` fixe le seuil de jetons de sortie au-delà duquel le runtime cesse de lancer de nouvelles tentatives. Les agents déjà en cours peuvent faire dépasser ce seuil. `--cwd` désigne le répertoire de travail des agents. `--timeout-ms` borne la durée du run, 30 minutes par défaut.
 
-En NDJSON, chaque ligne porte `version: 1`. La paire `(executionId, seq)` permet d’ordonner les événements au sein d’une exécution. Une reprise conserve le `runId` et reçoit un nouvel `executionId`. La ligne finale `run.result` contient le résultat ou l’erreur, le statut du run et le code de sortie du CLI. Les diagnostics restent sur stderr.
+En NDJSON, chaque ligne porte `version: 1`. La paire `(executionId, seq)` permet d’ordonner les événements au sein d’une exécution. Une reprise conserve le `runId` et reçoit un nouvel `executionId`. Les événements d’un appel portent `call.node`, l’identifiant du nœud correspondant dans `dw graph`, lorsque l’appel vient directement du script principal. La ligne finale `run.result` contient le résultat ou l’erreur, le statut du run et le code de sortie du CLI. Les diagnostics restent sur stderr.
 
 Le client doit lire stdout pendant le run. Si la file d’événements non livrés dépasse 1 Mio, le CLI demande l’arrêt du run et signale `EVENT_OUTPUT_FAILED` sur le flux où il peut encore écrire.
 
-`dw graph workflow.js --json` valide le script et renvoie un graphe statique sans lancer le workflow. La réponse `version: 1` contient `meta`, les `nodes` et leurs `children`. Les nœuds repèrent les appels directs et les structures de contrôle visibles dans le code. Les appels indirects, les conditions et le nombre d’itérations se précisent pendant le run. Les plages `agent.prompt` et `agent.options` utilisent des offsets UTF-16 dans le script. `agent.options.insert` indique qu’un deuxième argument peut être ajouté à cet emplacement.
+Si une erreur du script comporte une position identifiable, `error.issues[]` contient `line` (première ligne à 1) et `column` (première colonne à 0) dans le JSON ou dans `run.result`. Un client doit pouvoir afficher le message seul quand la position est inconnue.
+
+**Lire le graphe avant un lancement**
+
+`dw graph workflow.js --json` analyse le script sans l’exécuter. La réponse `version: 1` décrit `meta`, les `nodes` et leurs `children`. Les appels indirects, les conditions et le nombre d’itérations se précisent pendant le run.
+
+- Le champ facultatif `detail` aide à expliquer une condition ou une boucle. Pour `parallel(items.map(item => () => agent(...)))`, une branche représente le modèle répété à l’exécution.
+- `agent.executor` donne l’identifiant canonique du harnais. `agent.model`, `agent.effort`, `agent.isolation` et `agent.access` (`read-only` ou `write`) reprennent les réglages littéraux. `agent.objects.dw.fields.executor` désigne la valeur à modifier, même si le script utilise `dw.harness`.
+- `agent.prompt` et `agent.options` donnent des plages UTF-16 dans le script, avec une borne `start` incluse et une borne `end` exclue. `agent.options.insert` signale l’emplacement d’un second argument à créer.
+- Le `title` d’un agent est son `label`. Quand il est calculé, les variables apparaissent entre accolades, par exemple `Auditer {fichier}`.
+- `agent.promptPreview` présente les morceaux d’une consigne calculée dans leur ordre de lecture. Un morceau `{ text }` est du texte. Une plage `{ start, end }` représente une expression à afficher depuis la source. Cela couvre des chaînes interpolées, des concaténations et certains tableaux littéraux assemblés par `join`. Garde la consigne calculée en lecture seule dans un formulaire et propose de modifier directement le code.
+- `inputs` contient des paires `{ name, defaultValue }` quand chaque accès aux arguments fournit une valeur simple et cohérente, par exemple `args?.sujet ?? "Revue"`. Propose alors des champs facultatifs. Laisse les valeurs implicites au script. Pour les accès dynamiques, les tableaux ou des valeurs par défaut contradictoires, utilise le JSON complet.
+
+**Interpréter le résultat**
 
 `--fail-on-agent-error` donne un code de sortie 1 si un agent ou une branche a échoué et conserve le résultat partiel. Le statut du runtime peut être `completed` si le script a rendu un résultat malgré cet échec. Le tableau `issues` donne les erreurs des branches sous une forme structurée.
 

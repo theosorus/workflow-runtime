@@ -6,7 +6,7 @@ const commands = {
   init: ['dw init [script]', 'Créer un premier script, par défaut workflow.js'],
   check: ['dw check <script>', 'Vérifier le script et lire ses métadonnées'],
   graph: ['dw graph <script>', 'Lire la structure statique du script sans l’exécuter'],
-  builder: ['dw builder --request <json|@fichier> --executor <id> --model <id>', 'Discuter avec le builder et proposer un workflow'],
+  builder: ['dw builder --request <json|@fichier> --executor <id>', 'Discuter avec le builder et proposer un workflow'],
   models: ['dw models --executor <id>', 'Lister les modèles disponibles sans démarrer d’agent'],
   run: ['dw run <script>', 'Lancer et suivre un workflow'],
   runs: ['dw runs', 'Retrouver ses exécutions journalisées'],
@@ -15,6 +15,10 @@ const commands = {
 } as const;
 
 export type Command = keyof typeof commands;
+
+export function commandUsage(command: Command): string {
+  return commands[command][0];
+}
 
 export function isCommand(value: string | undefined): value is Command {
   return value !== undefined && Object.hasOwn(commands, value);
@@ -37,6 +41,7 @@ const journalOption = ['--journal-dir <dossier>', 'Emplacement du journal. La vu
 const resumeOptions = [
   ['--resume-context <id>', 'Révision non secrète des entrées ou de la configuration du harnais.'],
   ['--acknowledge-unconfirmed', 'Acquitter un arrêt incertain après avoir inspecté ses effets.'],
+  ['--trust-read-only', 'Garder les réponses des agents en lecture seule, même si le harnais ne la garantit pas.'],
 ];
 const presentation = [
   ['--json', 'Raccourci pour --format json.'],
@@ -87,7 +92,7 @@ export function commandHelp(paint: Paint, command?: Command): string {
   if (command === 'builder') options = [
     ['--request <json|@fichier>', 'Conversation, script courant et préférences de création.'],
     ['--executor <id>', 'Un harnais parmi claude-code, codex, opencode et fake.'],
-    ['--model <id>', 'Modèle du builder. Obligatoire pour un harnais réel.'],
+    ['--model <id>', 'Modèle du builder. Sans cette option, le harnais utilise son modèle par défaut.'],
     ['--permissions <json|@fichier>', 'Politique d’autorisation des harnais et des modèles.'],
     ['--budget <jetons>', 'Seuil de jetons de sortie pour les nouvelles tentatives.'],
     ['--timeout-ms <ms>', 'Délai maximal pour un tour.'],
@@ -98,10 +103,10 @@ export function commandHelp(paint: Paint, command?: Command): string {
   ];
   if (command === 'runs') options = [journalOption, ['--limit <n>', 'Nombre maximal de runs récents. 15 par défaut.']];
   if (options.length) lines.push(heading(paint, 'Options'), optionRows(paint, options), '');
-  const streams = run || command === 'demo';
+  const streams = run || command === 'demo' || command === 'builder';
   const format = [streams ? '--format human|json|ndjson' : '--format human|json',
     'Vue terminal ou sortie machine. JSON par défaut quand stdout est redirigé.'];
-  const formats = [format, ...presentation, ...(streams ? [streaming] : [])];
+  const formats = [format, ...presentation, ...(streams && command !== 'builder' ? [streaming] : [])];
   lines.push(heading(paint, 'Sortie'), optionRows(paint, formats));
   if (command === 'run') {
     lines.push('', heading(paint, 'Exemples'),

@@ -1,6 +1,7 @@
 import { writeFile } from 'node:fs/promises';
 import { createInterface } from 'node:readline';
 import type { Readable, Writable } from 'node:stream';
+import { BUILTIN_EXECUTOR_IDS } from '../executor/configuration.js';
 import { loadScriptFile } from '../script/load.js';
 import type { WorkflowMeta } from '../script/meta.js';
 import { palette } from './terminal.js';
@@ -39,7 +40,7 @@ export async function writeStarter(path: string): Promise<void> {
 }
 
 export async function checkScript(path: string): Promise<WorkflowMeta> {
-  return (await loadScriptFile(path)).meta;
+  return (await loadScriptFile(path, { knownExecutors: BUILTIN_EXECUTOR_IDS })).meta;
 }
 
 const MENU = [

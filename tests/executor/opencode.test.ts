@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   OpenCodeExecutor,
+  openCodeApprovalTools,
   openCodeError,
   openCodeSessionRules,
   parseOpenCodeModel,
@@ -39,11 +40,35 @@ describe('OpenCode adapter: permissions (D6)', () => {
   it('keeps the agent rules for write agents and removes the tools that wait for a person', () => {
     const plan = translateOpenCodePermissions({ mode: 'write' });
     expect(plan).toMatchObject({ restrictive: false, grant: [], deny: [], gaps: [], readOnly: false });
-    expect(openCodeSessionRules(plan, DEFAULT_AGENTS[0]?.permission ?? [])).toEqual([
+    const noHuman = [
       { permission: 'question', pattern: '*', action: 'deny' },
       { permission: 'plan_enter', pattern: '*', action: 'deny' },
       { permission: 'plan_exit', pattern: '*', action: 'deny' },
+    ];
+    expect(openCodeSessionRules(plan, [{ permission: '*', pattern: '*', action: 'allow' }])).toEqual(noHuman);
+    // A refused approval would end the turn without an answer: it is denied up front instead.
+    expect(openCodeSessionRules(plan, DEFAULT_AGENTS[0]?.permission ?? [])).toEqual([
+      { permission: '*', pattern: '*', action: 'allow' },
+      { permission: 'external_directory', pattern: '*', action: 'deny' },
+      { permission: 'question', pattern: '*', action: 'allow' },
+      { permission: 'read', pattern: '*', action: 'allow' },
+      { permission: 'read', pattern: '*.env', action: 'deny' },
+      ...noHuman,
     ]);
+  });
+
+  it('names the tools lost because the agent submits them to an approval', () => {
+    const rules = [
+      { permission: '*', pattern: '*', action: 'allow' as const },
+      { permission: 'external_directory', pattern: '*', action: 'ask' as const },
+      { permission: 'bash', pattern: '*', action: 'ask' as const },
+      { permission: 'webfetch', pattern: '*', action: 'ask' as const },
+      { permission: 'edit', pattern: '*', action: 'ask' as const },
+      { permission: 'edit', pattern: '*', action: 'allow' as const },
+    ];
+    expect(openCodeApprovalTools(translateOpenCodePermissions({ mode: 'write' }), rules)).toEqual(['bash', 'webfetch']);
+    expect(openCodeApprovalTools(translateOpenCodePermissions({ mode: 'read-only' }), rules)).toEqual(['webfetch']);
+    expect(openCodeApprovalTools(translateOpenCodePermissions({ mode: 'write' }), DEFAULT_AGENTS[0]?.permission ?? [])).toEqual([]);
   });
 
   it('denies everything but the read-only tools, and keeps the finer rules of the agent', () => {
@@ -64,9 +89,9 @@ describe('OpenCode adapter: permissions (D6)', () => {
     ]);
     // The agent's external_directory and .env rules come back after the grants.
     expect(rules.slice(11)).toEqual([
-      { permission: 'external_directory', pattern: '*', action: 'ask' },
+      { permission: 'external_directory', pattern: '*', action: 'deny' },
       { permission: 'read', pattern: '*', action: 'allow' },
-      { permission: 'read', pattern: '*.env', action: 'ask' },
+      { permission: 'read', pattern: '*.env', action: 'deny' },
     ]);
   });
 
@@ -126,6 +151,20 @@ describe('OpenCode adapter: one agent', () => {
     expect(usage.at(-1)).toEqual({ input: 10, output: 7, cacheRead: 1, cacheWrite: 0, costUsd: 0.001 });
     await executor.close();
     expect(fake.closed).toBe(true);
+  });
+
+  it('lets OpenCode pick its model when every model is allowed', async () => {
+    const { fake, executor } = setup();
+    try {
+      const result = await run("return agent('say pong')", {
+        executors: [executor], permissionsConfig: { executors: { opencode: { enabled: true, models: '*' } } },
+      });
+      expect(result.result).toBe('pong');
+      expect(fake.prompts[0]).not.toHaveProperty('model');
+      expect(result.agents[0]?.harness?.model).toBe('deepseek/deepseek-flash');
+    } finally {
+      await executor.close();
+    }
   });
 
   it('blocks delegation when the runtime provided a model allowlist', async () => {
@@ -551,6 +590,12 @@ describe('OpenCode adapter: one agent', () => {
     expect(openCodeError({ name: 'ContextOverflowError', data: { message: 'too long' } }).code).toBe('CONTEXT');
     expect(openCodeError({ name: 'APIError', data: { message: 'down', statusCode: 503, isRetryable: true } })).toMatchObject({ code: 'PROVIDER', retryable: true });
     expect(openCodeError({ name: 'UnknownError', data: { message: 'Model not found: x/y' } }).code).toBe('MODEL');
+    // Seen with a real provider on a failing network: no HTTP status, and advice meant for developers.
+    const closed = 'Cannot connect to API: The socket connection was closed unexpectedly.';
+    expect(openCodeError({ name: 'APIError', data: { message: `${closed} For more information, pass \`verbose: true\` in the second argument to fetch()`, isRetryable: true } }))
+      .toEqual({ code: 'PROVIDER', message: closed, retryable: true });
+    expect(openCodeError({ name: 'UnknownError', data: { message: 'unknown certificate verification error' } })).toMatchObject({ code: 'PROVIDER', retryable: true });
+    expect(openCodeError({ name: 'UnknownError', data: { message: 'tool crashed' } }).code).toBe('AGENT_ERROR');
     expect(openCodeError(undefined).code).toBe('AGENT_ERROR');
   });
 

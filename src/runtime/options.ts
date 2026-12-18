@@ -1,5 +1,6 @@
 import { WorkflowError } from '../errors.js';
 import type { AgentPermissions, Effort, EffortLevel, JsonSchema, ToolLists } from '../executor/types.js';
+import { canonicalExecutorId, DW_KEYS, EXECUTOR_ALIAS, PERMISSION_KEYS, TOOL_KEYS } from '../script/dw-options.js';
 
 /** agent() options after validation. `dw` holds our extensions (D19). */
 export interface AgentOptions {
@@ -19,9 +20,6 @@ export interface AgentOptions {
 }
 
 const EFFORT_LEVELS: readonly EffortLevel[] = ['low', 'medium', 'high', 'xhigh', 'max'];
-const DW_KEYS = ['executor', 'permissions', 'skills', 'mcpServers'];
-const PERMISSION_KEYS = ['mode', 'tools'];
-const TOOL_KEYS = ['allow', 'deny'];
 
 /**
  * Validates agent() options. Claude Code options keep their meaning; unknown
@@ -74,12 +72,14 @@ function parseDw(raw: unknown): AgentOptions['dw'] {
   if (raw === undefined || raw === null) return { permissions: { mode: 'write' } };
   if (typeof raw !== 'object' || Array.isArray(raw)) throw invalid('agent({dw}) must be an object', 'TypeError');
   const dw = raw as Record<string, unknown>;
-  rejectUnknown(dw, DW_KEYS, 'dw');
+  rejectUnknown(dw, DW_KEYS, 'dw', [EXECUTOR_ALIAS]);
   const out: AgentOptions['dw'] = { permissions: parsePermissions(dw['permissions']) };
-  const executor = dw['executor'];
+  // dw.harness is another name of dw.executor, which wins when both are set (D21).
+  const name = dw['executor'] === undefined ? EXECUTOR_ALIAS : 'executor';
+  const executor = dw[name];
   if (executor !== undefined) {
-    if (typeof executor !== 'string' || executor === '') throw invalid('dw.executor must be the id of a registered executor');
-    out.executor = executor;
+    if (typeof executor !== 'string' || executor === '') throw invalid(`dw.${name} must be the id of a registered executor`);
+    out.executor = canonicalExecutorId(executor);
   }
   for (const key of ['skills', 'mcpServers'] as const) {
     const list = dw[key];
@@ -109,7 +109,7 @@ function parseTools(raw: unknown): ToolLists {
   const t = raw as Record<string, unknown>;
   rejectUnknown(t, TOOL_KEYS, 'dw.permissions.tools');
   const out: ToolLists = {};
-  for (const key of TOOL_KEYS as ('allow' | 'deny')[]) {
+  for (const key of TOOL_KEYS) {
     const list = t[key];
     if (list === undefined) continue;
     if (!Array.isArray(list) || !list.every((name) => typeof name === 'string' && name !== '')) {
@@ -120,9 +120,9 @@ function parseTools(raw: unknown): ToolLists {
   return out;
 }
 
-function rejectUnknown(object: Record<string, unknown>, known: string[], where: string): void {
+function rejectUnknown(object: Record<string, unknown>, known: readonly string[], where: string, aliases: readonly string[] = []): void {
   for (const key of Object.keys(object)) {
-    if (!known.includes(key)) throw invalid(`unknown option ${where}.${key} (known: ${known.join(', ')})`);
+    if (!known.includes(key) && !aliases.includes(key)) throw invalid(`unknown option ${where}.${key} (known: ${known.join(', ')})`);
   }
 }
 

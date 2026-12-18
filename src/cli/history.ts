@@ -3,7 +3,9 @@ import { join, resolve } from 'node:path';
 import { errorInfo, WorkflowError } from '../errors.js';
 import type { RunStatus } from '../events/types.js';
 import { FileJournal } from '../journal/file-journal.js';
+import { addUsage, emptyUsage, type Usage } from '../executor/types.js';
 import { JOURNAL_FILE, readJournal } from '../journal/format.js';
+import type { JournalFailure } from '../journal/types.js';
 
 interface HistoryIdentity {
   runId: string;
@@ -18,6 +20,14 @@ interface HistorySummary extends HistoryIdentity {
   generation?: number;
   workflow?: string;
   simulated?: true;
+  /** Why the latest generation failed. `error` is kept for journals that cannot be read. */
+  failure?: JournalFailure;
+  /** Time spent in the latest generation. Absent from older journals and unfinished runs. */
+  durationMs?: number;
+  /** Usage of the agents started in the latest generation. Reused results cost nothing. */
+  usage: Usage;
+  /** Harnesses asked for by the agents of the run, or used when the script did not choose. */
+  executors: readonly string[];
   started: number;
   reused: number;
   incompleteTail: boolean;
@@ -101,11 +111,21 @@ async function summarize(root: string, entry: HistoryIdentity): Promise<Workflow
     const unfinishedWriters = latest === undefined ? 0 : state.entries.filter(
       (call) => call.generation === latest.generation && call.canWrite && call.outcome === undefined,
     ).length;
+    const usage = emptyUsage();
+    const executors = new Set<string>();
+    for (const call of state.entries) {
+      executors.add(call.content.requestedExecutor ?? call.content.executor);
+      if (call.generation === latest?.generation && call.outcome) addUsage(usage, call.outcome.usage);
+    }
     return {
       ...entry,
       status: latest?.unconfirmed ? 'unconfirmed' : latest?.status ?? 'incomplete',
       ...(latest === undefined ? {} : { generation: latest.generation, workflow: latest.workflow }),
       ...(latest?.simulated === undefined ? {} : { simulated: latest.simulated }),
+      ...(latest?.failure === undefined ? {} : { failure: latest.failure }),
+      ...(latest?.durationMs === undefined ? {} : { durationMs: latest.durationMs }),
+      usage,
+      executors: [...executors],
       started: latest?.started ?? 0,
       reused: latest?.reused ?? 0,
       incompleteTail: state.validLength < state.size,

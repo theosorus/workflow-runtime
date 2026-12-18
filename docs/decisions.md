@@ -98,6 +98,24 @@ Raison : OpenCode donne accès à des tokens peu chers, idéal pour faire tourne
 
 Raison : une seule clé limite le risque de collision avec une future option de Claude Code (Q7).
 
+## D21. `dw.harness`, contrôle au chargement et corrections du Builder
+
+2026-12-17. Cette décision affine D19 et D20.
+
+- `dw.executor` reste le nom canonique. `dw.harness` est accepté comme alias et `dw.executor` prévaut si les deux sont présents. L’identifiant `claude` désigne `claude-code`. Le journal et le graphe ne voient que la forme canonique.
+- Les options `dw` littérales sont vérifiées au chargement du script (`check`, `graph`, `run`, Builder), avec la ligne et une suggestion. Les valeurs calculées restent vérifiées à l’appel. Les identifiants de harnais ne sont vérifiés que si l’appelant fournit la liste des harnais connus, ce que fait le CLI.
+- Les événements d’un appel indiquent le nœud du graphe statique dont il vient (`call.node`).
+- Le Builder respecte les harnais nommés par l’utilisateur, agent par agent, et fait corriger lui-même un script refusé, deux fois au maximum. Sans `--model`, il utilise le modèle par défaut du harnais.
+- Le journal garde la cause de l’échec d’un run.
+- À la reprise, la politique de modèles compte appel par appel. Autoriser un harnais de plus ou confier un agent à un autre harnais ne relance que les appels concernés.
+
+- OpenCode : pendant un run, personne ne peut répondre à une demande d’approbation. Une règle `ask` de l’agent devient donc `deny`. Une demande rejetée terminait le tour sans réponse, alors qu’un refus par règle est une erreur que l’agent lit et contourne. Les outils perdus de cette façon sont signalés (`APPROVAL_DENIED`).
+- Une connexion perdue avec le fournisseur a le code `PROVIDER`, pas `AGENT_ERROR`.
+- Dans le graphe, un `label` calculé garde son texte et nomme ses variables, par exemple `Auditer {fichier}`.
+- `dw resume --trust-read-only` laisse l’utilisateur traiter un agent en lecture seule comme un lecteur, alors que le harnais ne le garantit pas. La règle D15 reste celle par défaut, et le journal continue d’enregistrer ce qui est garanti.
+
+Raison : un Builder réel a écrit `dw: { harness: "codex" }` pour « que des harnais Codex ». Le mot vient de nos propres docs. Le script passait l’analyse et l’aperçu, puis trois runs ont échoué sans lancer d’agent et sans laisser la cause dans le journal.
+
 ## Reporté
 
 - R1. Decision model (savoir si un workflow est pertinent pour une tâche) : second temps.

@@ -72,7 +72,23 @@ describe('listWorkflowRuns', () => {
       expect(entries[0]).toEqual({
         runId: 'recent-a', path, updatedAt: newer.getTime(), workflow: 'edited', generation: 1,
         status: 'failed', started: 0, reused: 1, unfinishedWriters: 0, incompleteTail: false,
+        executors: ['fake'], usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
       });
+    });
+  });
+
+  it('gives the cause, the duration, the cost and the harnesses of the latest generation', async () => {
+    await withTempDir(async (dir) => {
+      const error = { code: 'INVALID_OPTION', message: 'option refusée', line: 12 };
+      const other = { ...started, seq: 1, callId: 'a1', key: 'other', slot: 'a1',
+        content: { ...started.content, executor: 'fake', requestedExecutor: 'codex' } };
+      await writeJournal(dir, 'failed', jsonl(header('failed'), started, result, other, { ...result, seq: 1, key: 'other' }, {
+        ...completed, status: 'failed', error, durationMs: 1234,
+      }), new Date('2026-03-10T12:00:00Z'));
+      expect(await listWorkflowRuns(dir, 1)).toEqual([expect.objectContaining({
+        runId: 'failed', status: 'failed', failure: error, durationMs: 1234, executors: ['fake', 'codex'],
+        usage: { input: 0, output: 2, cacheRead: 0, cacheWrite: 0 },
+      })]);
     });
   });
 

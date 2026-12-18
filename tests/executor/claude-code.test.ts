@@ -163,6 +163,18 @@ describe('Claude Code adapter: query options', () => {
     expect(sdk.calls[0]?.options.settings).toEqual({ availableModels: ['haiku'] });
   });
 
+  it('lets Claude Code pick its model when every model is allowed', async () => {
+    const sdk = simulatedSdk(() => [init(), success()]);
+    const result = await run("return agent('answer')", {
+      executors: [new ClaudeCodeExecutor({ query: sdk.query })],
+      permissionsConfig: { executors: { 'claude-code': { enabled: true, models: '*' } } },
+    });
+    expect(result.result).toBe('pong');
+    expect(sdk.calls[0]?.options).not.toHaveProperty('model');
+    expect(sdk.calls[0]?.options.settings).toBeUndefined();
+    expect(result.agents[0]?.harness?.model).toBe('claude-haiku-4-5');
+  });
+
   it('passes managed MCP credentials in the environment and leaves placeholders in the SDK configuration', async () => {
     const sdk = simulatedSdk(() => [init(), success()]);
     const executor = new ClaudeCodeExecutor({ query: sdk.query });

@@ -108,6 +108,58 @@ describe('replay context', () => {
     });
   });
 
+  it('reruns only the agent routed to another harness when the policy allows one more', async () => {
+    await withTempDir(async (dir) => {
+      const broken = new FakeExecutor({ id: 'broken', respond: () => ({ status: 'error', error: { code: 'AUTH', message: 'refused' } }) });
+      const healthy = new FakeExecutor({ id: 'healthy' });
+      const spare = new FakeExecutor({ id: 'spare' });
+      const source = (executor: string) => script(`
+        const options = (executor) => ({ dw: { executor, permissions: { mode: 'read-only' } } });
+        return parallel([() => agent('audit', options('${executor}')), () => agent('read', options('healthy'))]);`);
+      const all = { enabled: true, models: '*' } as const;
+      const options = { cwd: dir, journalDir: join(dir, 'runs') };
+      const first = await runWorkflow({ ...options, script: source('broken'), executors: [broken, healthy],
+        permissionsConfig: { executors: { broken: all, healthy: all } } });
+      expect(first.agents.map((agent) => agent.status)).toEqual(['error', 'ok']);
+
+      const resumed = await runWorkflow({ ...options, script: source('spare'), executors: [broken, healthy, spare],
+        permissionsConfig: { executors: { broken: all, healthy: all, spare: all } }, resumeFrom: first.runId });
+      expect(resumed.agents.map((agent) => agent.status)).toEqual(['ok', 'cached']);
+      expect(healthy.calls).toHaveLength(1);
+
+      // Restricting the models of a harness still concerns its own calls.
+      const restricted = await runWorkflow({ ...options, script: source('spare'), executors: [healthy, spare],
+        permissionsConfig: { executors: { healthy: { enabled: true, models: ['small'], defaultModel: 'small' }, spare: all } },
+        resumeFrom: first.runId });
+      expect(restricted.agents.map((agent) => agent.status)).toEqual(['cached', 'ok']);
+    });
+  });
+
+  it('keeps read-only results that overlap a failed agent only when the caller trusts the mode', async () => {
+    await withTempDir(async (dir) => {
+      // As with the real harnesses: read-only is requested, never guaranteed.
+      const plan = () => ({ gaps: [], readOnly: false });
+      const executor = (failing: boolean) => new FakeExecutor({ plan, latencyMs: 20, respond: ({ prompt }) =>
+        prompt === 'audit' && failing ? { status: 'error', error: { code: 'AUTH', message: 'refused' } } : { text: prompt } });
+      const source = script(`
+        const options = { dw: { permissions: { mode: 'read-only' } } };
+        const [audit, read] = await parallel([() => agent('audit', options), () => agent('read', options)]);
+        return [audit, read, await agent('write ' + read)];`);
+      const options = { script: source, cwd: dir, journalDir: join(dir, 'runs') };
+      const first = await runWorkflow({ ...options, executors: [executor(true)] });
+      expect(first.agents.map((agent) => agent.status)).toEqual(['error', 'ok', 'ok']);
+
+      const trusting = await runWorkflow({ ...options, executors: [executor(false)], resumeFrom: first.runId, trustReadOnly: true });
+      expect(trusting.agents.map((agent) => agent.status)).toEqual(['ok', 'cached', 'cached']);
+      expect(trusting.result).toEqual(['audit', 'read', 'write read']);
+
+      const second = await runWorkflow({ ...options, executors: [executor(true)] });
+      const careful = await runWorkflow({ ...options, executors: [executor(false)], resumeFrom: second.runId });
+      expect(careful.agents.map((agent) => agent.status)).toEqual(['ok', 'ok', 'ok']);
+      await expect(runWorkflow({ ...options, executors: [executor(false)], trustReadOnly: true })).rejects.toThrow('trustReadOnly');
+    });
+  });
+
   it('invalidates an explicit change of input or harness profile version', async () => {
     await withTempDir(async (journalDir) => {
       const executor = new FakeExecutor();

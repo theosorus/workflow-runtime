@@ -1,6 +1,8 @@
 import { tokenizer } from 'acorn';
+import { graphNodeId, literalEntries, literalText, property, scriptChildren, type AnyNode } from './ast.js';
+import { canonicalExecutorId, EXECUTOR_ALIAS, PERMISSION_MODES } from './dw-options.js';
 import { describeInputs, type WorkflowInput } from './inputs.js';
-import { analyzeScriptFile, scriptChildren, type AnyNode } from './load.js';
+import { analyzeScriptFile, type LoadScriptOptions } from './load.js';
 import type { WorkflowMeta } from './meta.js';
 
 type Kind = 'agent' | 'phase' | 'parallel' | 'pipeline' | 'workflow' | 'loop' | 'condition' | 'lane' | 'function';
@@ -29,7 +31,12 @@ interface GraphNode {
   agent?: {
     label?: string;
     model?: string;
+    /** Canonical id, also when the script uses dw.harness or a short name. */
     executor?: string;
+    effort?: string | number;
+    isolation?: string;
+    /** Literal dw.permissions.mode. */
+    access?: (typeof PERMISSION_MODES)[number];
     prompt?: SourceRange & { text?: string };
     promptPreview?: PromptPart[];
     options?: SourceRange & { insert?: true };
@@ -44,8 +51,8 @@ interface WorkflowGraph {
   nodes: GraphNode[];
 }
 
-export async function describeWorkflowGraph(path: string): Promise<WorkflowGraph> {
-  const { script, program } = await analyzeScriptFile(path);
+export async function describeWorkflowGraph(path: string, options: Pick<LoadScriptOptions, 'knownExecutors'> = {}): Promise<WorkflowGraph> {
+  const { script, program } = await analyzeScriptFile(path, options);
   const nodes = program.body.flatMap((node) => collect(node as AnyNode, script.source));
   const inputs = describeInputs(program);
   return { version: 1, meta: script.meta, nodes, ...(inputs.length > 0 ? { inputs } : {}) };
@@ -186,7 +193,14 @@ function loopLabel(node: AnyNode, source: string): string {
 function agent(node: AnyNode, prompt: AnyNode | undefined, options: AnyNode | undefined, source: string): GraphNode {
   const label = literalText(property(options, 'label'));
   const model = literalText(property(options, 'model'));
-  const executor = literalText(property(property(options, 'dw'), 'executor'));
+  const dw = property(options, 'dw');
+  // Behind a spread, an inherited dw.executor could still win over the alias.
+  const declared = literalText(property(dw, 'executor') ?? (literalEntries(dw) ? property(dw, EXECUTOR_ALIAS) : undefined));
+  const executor = declared === undefined ? undefined : canonicalExecutorId(declared);
+  const effort = literalEffort(property(options, 'effort'));
+  const isolation = literalText(property(options, 'isolation'));
+  const mode = literalText(property(property(dw, 'permissions'), 'mode'));
+  const access = PERMISSION_MODES.find((known) => known === mode);
   const spread = prompt?.type === 'SpreadElement' || options?.type === 'SpreadElement';
   const objects = options === undefined || spread ? undefined : agentObjects(options);
   const preview = prompt && !spread && literalText(prompt) === undefined ? previewParts(prompt) : undefined;
@@ -194,6 +208,9 @@ function agent(node: AnyNode, prompt: AnyNode | undefined, options: AnyNode | un
     ...(label === undefined ? {} : { label }),
     ...(model === undefined ? {} : { model }),
     ...(executor === undefined ? {} : { executor }),
+    ...(effort === undefined ? {} : { effort }),
+    ...(isolation === undefined ? {} : { isolation }),
+    ...(access === undefined ? {} : { access }),
     ...(objects === undefined ? {} : { objects }),
     ...(prompt === undefined || spread ? {} : { prompt: { ...range(prompt), ...literalPrompt(prompt) } }),
     ...(preview ? { promptPreview: preview } : {}),
@@ -202,9 +219,25 @@ function agent(node: AnyNode, prompt: AnyNode | undefined, options: AnyNode | un
       : spread ? {} : { options: range(options) }),
   };
   const intro = literalText(prompt) ?? (preview?.[0] && 'text' in preview[0] ? preview[0].text : undefined);
-  const title = label || intro?.trim().split(/\s+/).slice(0, 6).join(' ') ||
+  const opening = intro?.trim().split(/\s+/).slice(0, 6).join(' ');
+  const computed = label ? undefined : computedLabel(property(options, 'label'), source);
+  // A bare variable says what changes between calls, the prompt says what they do.
+  const title = label || (computed?.startsWith('{') && computed.endsWith('}') && opening ? `${opening} · ${computed}` : computed) || opening ||
     (property(options, 'label') ? 'Agent · nom calculé' : 'Agent');
   return { ...item(node, 'agent', title), agent: settings };
+}
+
+/** `Audit ${file.path}` reads "Audit {path}": the name the author chose beats the
+ * first words of the prompt, even when part of it is only known at run time. */
+function computedLabel(node: AnyNode | undefined, source: string): string | undefined {
+  if (!node) return undefined;
+  const parts = stringParts(node) ?? (node.type === 'Identifier' || node.type === 'MemberExpression' ? [range(node)] : undefined);
+  const title = parts?.map((part) => {
+    if ('text' in part) return part.text;
+    const name = /([\p{L}_$][\p{L}\p{N}_$]*)\s*$/u.exec(source.slice(part.start, part.end))?.[1];
+    return name === undefined ? '…' : `{${name}}`;
+  }).join('').replace(/\s+/g, ' ').trim();
+  return title && title.length <= 120 ? title : undefined;
 }
 
 // This is a read-only preview. A + B stays one opaque expression unless
@@ -274,9 +307,22 @@ function agentObjects(options: AnyNode): Record<string, EditableObject> | undefi
     ['dw', dw], ['dw.permissions', permissions], ['dw.permissions.tools', property(permissions, 'tools')],
   ] as const) {
     const editable = editableObject(node);
+    if (editable && path === 'dw') exposeExecutor(editable.fields);
     if (editable) result[path] = editable;
   }
   return result;
+}
+
+/** A client edits dw.executor in place, whichever name the script gives it. */
+function exposeExecutor(fields: EditableObject['fields']): void {
+  const field = fields['executor'] ?? fields[EXECUTOR_ALIAS];
+  if (!field) return;
+  if (!fields['executor']) delete fields[EXECUTOR_ALIAS];
+  fields['executor'] = field.text === undefined ? field : { ...field, text: canonicalExecutorId(field.text) };
+}
+
+function literalEffort(node: AnyNode | undefined): string | number | undefined {
+  return node?.type === 'Literal' && typeof node['value'] === 'number' ? node['value'] : literalText(node);
 }
 
 function editableObject(node: AnyNode | undefined): EditableObject | undefined {
@@ -308,7 +354,7 @@ function optionsInsertion(call: AnyNode, prompt: AnyNode, source: string): Sourc
 
 function item(node: AnyNode, kind: Kind, title: string, children: GraphNode[] = [], detail?: string): GraphNode {
   return {
-    id: `${kind}:${node.start}`,
+    id: graphNodeId(kind, node),
     kind,
     title,
     line: node.loc?.start.line ?? 1,
@@ -321,28 +367,7 @@ function range(node: AnyNode): SourceRange {
   return { start: node.start, end: node.end };
 }
 
-function literalText(node: AnyNode | undefined): string | undefined {
-  if (node?.type === 'Literal' && typeof node['value'] === 'string') return node['value'];
-  if (node?.type === 'TemplateLiteral' && (node['expressions'] as AnyNode[]).length === 0) {
-    const first = (node['quasis'] as AnyNode[])[0]?.['value'] as { cooked?: string };
-    return first?.cooked;
-  }
-  return undefined;
-}
-
 function literalPrompt(node: AnyNode): { text?: string } {
   const text = literalText(node);
   return text === undefined ? {} : { text };
-}
-
-function property(node: AnyNode | undefined, name: string): AnyNode | undefined {
-  if (node?.type !== 'ObjectExpression') return undefined;
-  for (const entry of (node['properties'] as AnyNode[]).slice().reverse()) {
-    if (entry.type !== 'Property') return undefined;
-    const key = entry['key'] as AnyNode;
-    const keyName = entry['computed'] || key.type !== 'Identifier' ? literalText(key) : key['name'];
-    if (keyName === undefined && entry['computed']) return undefined;
-    if (keyName === name) return entry['value'] as AnyNode;
-  }
-  return undefined;
 }

@@ -11,7 +11,11 @@ export type VmCallback = (value: unknown) => void;
  * descriptors, never host Error objects.
  */
 export interface SandboxBridge {
-  agent(prompt: unknown, opts: unknown, ok: VmCallback, fail: (error: ErrorInfo) => void): void;
+  /** `file`, `line` and `column` (both 1-based) locate the caller of agent(), when the engine knows it. */
+  agent(
+    prompt: unknown, opts: unknown, ok: VmCallback, fail: (error: ErrorInfo) => void,
+    file?: unknown, line?: unknown, column?: unknown,
+  ): void;
   parallel(thunks: unknown, ok: (list: unknown[]) => void, fail: (error: ErrorInfo) => void): void;
   pipeline(items: unknown, stages: unknown, ok: (list: unknown[]) => void, fail: (error: ErrorInfo) => void): void;
   workflow(nameOrRef: unknown, args: unknown, ok: VmCallback, fail: (error: ErrorInfo) => void): void;

@@ -3,7 +3,7 @@ import { WorkflowError } from '../errors.js';
 import type { RunStatus } from '../events/types.js';
 import { isGap, type PermissionGap } from '../executor/permissions.js';
 import type { Usage } from '../executor/types.js';
-import { RERUN_REASONS, type JournalCallContent, type JournalDiscard, type JournalScriptDependency, type RerunReason } from './types.js';
+import { RERUN_REASONS, type JournalCallContent, type JournalDiscard, type JournalFailure, type JournalScriptDependency, type RerunReason } from './types.js';
 
 /**
  * On-disk journal, format "dw-journal/1": one JSON object per line, append
@@ -96,6 +96,9 @@ export interface RemovedLine {
 export interface EndLine {
   type: 'end';
   status: RunStatus;
+  /** Cause of a failed run. Absent from journals written before 2026-12-17. */
+  error?: JournalFailure;
+  durationMs?: number;
   racyScopes: string[];
   unconfirmed?: boolean;
   childScripts?: JournalScriptDependency[];
@@ -153,6 +156,9 @@ export interface JournalGenerationInfo {
   planKey?: string;
   /** Absent when the generation has no end line (still running, or crashed). */
   status?: RunStatus;
+  /** Why the generation failed, when its end line says so. */
+  failure?: JournalFailure;
+  durationMs?: number;
   unconfirmed?: boolean;
   childScripts?: JournalScriptDependency[];
   discarded?: JournalDiscard;
@@ -358,6 +364,8 @@ function fold(lines: { line: JournalLine; number: number }[], expectedRunId: str
       }
       case 'end':
         gen.info.status = line.status;
+        if (line.error !== undefined) gen.info.failure = line.error;
+        if (line.durationMs !== undefined) gen.info.durationMs = line.durationMs;
         if (line.unconfirmed !== undefined) gen.info.unconfirmed = line.unconfirmed;
         if (line.childScripts !== undefined) gen.info.childScripts = line.childScripts;
         if (line.contextKey !== undefined) gen.info.endContextKey = line.contextKey;
@@ -525,6 +533,15 @@ function validateLine(value: unknown): JournalLine {
         });
       }
       if (o['contextKey'] !== undefined) line.contextKey = string(o, 'contextKey');
+      if (o['durationMs'] !== undefined) line.durationMs = number(o, 'durationMs');
+      if (o['error'] !== undefined) {
+        const e = object(o['error'], 'end.error');
+        line.error = {
+          message: string(e, 'message'),
+          ...(e['code'] === undefined ? {} : { code: string(e, 'code') }),
+          ...(e['line'] === undefined ? {} : { line: count(e, 'line') }),
+        };
+      }
       return line;
     }
     default:

@@ -120,7 +120,9 @@ describe('journal interface', () => {
       content: { prompt: 'look', executor: 'fake', protocolVersion: '1', model: 'haiku', permissions: { mode: 'read-only' } },
     });
     expect(entry?.outcome).toMatchObject({ status: 'ok', value: 'fake: look', attempts: 1 });
-    expect(result.journal.summary).toEqual({ runId: result.runId, status: 'completed', racyScopes: [] });
+    expect(result.journal.summary).toEqual({
+      runId: result.runId, status: 'completed', racyScopes: [], durationMs: expect.any(Number),
+    });
   });
 
   it('serves a hit without running the agent', async () => {

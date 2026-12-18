@@ -258,7 +258,7 @@ class CodexTurn {
       }
       case 'error': {
         const message = text(rpcObject(params['error'])['message']);
-        if (params['willRetry'] === true && message) this.ctx.onActivity({ kind: 'notice', level: 'warning', message });
+        if (params['willRetry'] === true && message) this.ctx.onActivity({ kind: 'notice', level: 'warning', code: 'API_RETRY', message });
         break;
       }
     }

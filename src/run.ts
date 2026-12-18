@@ -10,7 +10,7 @@ import { ExecutorRegistry } from './executor/registry.js';
 import type { Executor, Usage } from './executor/types.js';
 import { FileJournal } from './journal/file-journal.js';
 import { NoReuseJournal } from './journal/no-reuse.js';
-import type { Journal, JournalOpenInfo, JournalScriptDependency } from './journal/types.js';
+import type { Journal, JournalFailure, JournalOpenInfo, JournalScriptDependency } from './journal/types.js';
 import {
   DEFAULT_MAX_AGENTS,
   RunContext,
@@ -65,6 +65,8 @@ export interface RunWorkflowOptions {
   resumeFrom?: string;
   /** Allows a resume after inspecting the effects of an unconfirmed stop. */
   acknowledgeUnconfirmed?: boolean;
+  /** On resume, keeps the results of agents that asked to be read-only even though no harness guarantees it. */
+  trustReadOnly?: boolean;
   /** Optional non-secret version of the input snapshot or the harness profile for cache invalidation. */
   resumeContext?: string;
   onEvent?: RunEventListener;
@@ -77,6 +79,8 @@ export interface RunWorkflowOptions {
   cwd?: string;
   /** Optional boundary check for clients that need to transport the final value. Throws on unsupported values. */
   validateResult?: (result: unknown) => void;
+  /** Executor ids a literal `dw.executor` may name. Checked before the run starts when given. */
+  knownExecutors?: readonly string[];
   /** Workflows that workflow(name) can run. */
   workflows?: Record<string, WorkflowSource>;
   runId?: string;
@@ -219,6 +223,8 @@ export async function runWorkflow(options: RunWorkflowOptions): Promise<RunResul
     await run.journal.end({
       runId: run.runId,
       status: outcome.status,
+      ...(outcome.status === 'failed' ? { error: describeCause(outcome.cause) } : {}),
+      durationMs: Date.now() - startedAt,
       racyScopes: [...run.racyScopes],
       ...(run.unconfirmedEffects ? { unconfirmed: true } : {}),
       ...(run.childScripts === undefined ? {} : { childScripts: [...run.childScripts.values()] }),
@@ -249,6 +255,19 @@ export async function runWorkflow(options: RunWorkflowOptions): Promise<RunResul
     issues: [...run.issues],
     racyScopes: [...run.racyScopes],
     ...(journal === undefined ? {} : { journal }),
+  };
+}
+
+const MAX_FAILURE_TEXT = 4000;
+
+/** What the journal keeps of a failure: enough for a history to explain the run without its events. */
+function describeCause(cause: unknown): JournalFailure {
+  const { code, message } = cause instanceof ScriptRuntimeError ? cause.issue : errorInfo(cause);
+  const line = cause instanceof ScriptRuntimeError ? cause.issue.line : undefined;
+  return {
+    ...(code === undefined ? {} : { code }),
+    message: message.length <= MAX_FAILURE_TEXT ? message : `${message.slice(0, MAX_FAILURE_TEXT)}...`,
+    ...(line === undefined ? {} : { line }),
   };
 }
 
@@ -293,6 +312,7 @@ function resolveSettings(options: RunWorkflowOptions): RunSettings {
     budget,
     cwd: resolve(options.cwd ?? process.cwd()),
     workflows,
+    ...(options.knownExecutors === undefined ? {} : { knownExecutors: options.knownExecutors }),
   };
 }
 
@@ -309,7 +329,7 @@ async function resolveJournalContext(settings: RunSettings, profile: string | un
   const cwd = await realpath(settings.cwd).catch(() => settings.cwd);
   const revision = await gitHead(cwd);
   const key = sha256(canonicalJson({
-    cwd, revision, profile, permissionsConfig: settings.permissionsConfig,
+    cwd, revision, profile,
     ...(settings.simulated ? { simulated: true } : {}),
   }));
   return revision === undefined ? { key } : { key, revision };
@@ -323,6 +343,7 @@ function fingerprintPlan(settings: RunSettings, args: unknown): string | undefin
       concurrency: settings.concurrency,
       maxAgents: settings.maxAgents,
       defaultExecutor: settings.defaultExecutor,
+      permissionsConfig: settings.permissionsConfig,
       workflows: settings.workflows,
       engine: process.versions.v8,
     }).toString('base64'));
@@ -365,6 +386,9 @@ function resolveJournal(options: RunWorkflowOptions): { runId: string; journal: 
   if (options.acknowledgeUnconfirmed !== undefined && (typeof options.acknowledgeUnconfirmed !== 'boolean' || resumeFrom === undefined)) {
     throw invalid('acknowledgeUnconfirmed requires resumeFrom and must be a boolean');
   }
+  if (options.trustReadOnly !== undefined && (typeof options.trustReadOnly !== 'boolean' || resumeFrom === undefined)) {
+    throw invalid('trustReadOnly requires resumeFrom and must be a boolean');
+  }
 
   if (journalDir !== undefined) {
     const runId = resumeFrom ?? options.runId ?? newRunId();
@@ -375,6 +399,7 @@ function resolveJournal(options: RunWorkflowOptions): { runId: string; journal: 
         runId,
         resume: resumeFrom !== undefined,
         ...(options.acknowledgeUnconfirmed === undefined ? {} : { acknowledgeUnconfirmed: options.acknowledgeUnconfirmed }),
+        ...(options.trustReadOnly === undefined ? {} : { trustReadOnly: options.trustReadOnly }),
       }),
     };
   }
@@ -391,8 +416,9 @@ function newRunId(): string {
 }
 
 async function loadFromOptions(options: RunWorkflowOptions): Promise<LoadedScript> {
-  if (options.script !== undefined) return loadScript(options.script, { filename: 'inline-workflow.js' });
-  return loadScriptFile(options.scriptPath as string);
+  const known = options.knownExecutors === undefined ? {} : { knownExecutors: options.knownExecutors };
+  if (options.script !== undefined) return loadScript(options.script, { ...known, filename: 'inline-workflow.js' });
+  return loadScriptFile(options.scriptPath as string, known);
 }
 
 /** args are copied once on the host so that later mutations by the caller do not leak in. */
