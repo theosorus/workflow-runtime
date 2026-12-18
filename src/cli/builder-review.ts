@@ -24,7 +24,8 @@ export interface ProposalReview {
  * reports what would only show later: a model the harness does not offer,
  * and runtime settings placed where agent() ignores them.
  */
-export function reviewProposal(source: string, harnesses: readonly BuilderHarness[], defaultExecutor?: string): ProposalReview {
+export function reviewProposal(source: string, harnesses: readonly BuilderHarness[], defaultExecutor?: string,
+  allowed?: readonly string[]): ProposalReview {
   let script: string;
   let program: AnyNode;
   try {
@@ -41,7 +42,20 @@ export function reviewProposal(source: string, harnesses: readonly BuilderHarnes
   const report = (node: AnyNode, message: string) => {
     issues.push({ code: 'INVALID_OPTION', message, ...position(node) });
   };
-  for (const { options } of agentCalls(program)) {
+  for (const { call, options } of agentCalls(program)) {
+    if (allowed !== undefined) {
+      const choices = allowed.map((id) => `"${id}"`).join(', ');
+      const executorNode = property(property(options, 'dw'), 'executor');
+      const declared = literalText(executorNode);
+      const forbid = (node: AnyNode, message: string) => issues.push({ code: 'HARNESS_NOT_ALLOWED', message, ...position(node) });
+      if (declared === undefined) {
+        forbid(executorNode ?? call, executorNode
+          ? `Le harnais de cet agent est calculé. Écris dw: { executor: … } en toutes lettres, parmi ${choices}.`
+          : `Cet agent ne précise pas son harnais. Ajoute dw: { executor: … } parmi ${choices}.`);
+      } else if (!allowed.includes(canonicalExecutorId(declared))) {
+        forbid(executorNode!, `Le harnais « ${declared} » n’a pas été choisi par l’utilisateur. Utilise ${choices}.`);
+      }
+    }
     for (const { name, key } of literalEntries(options) ?? []) {
       if (name === 'harness' || name === 'executor') report(key, `« ${name} » est ignoré à cet endroit. Écris dw: { executor: "…" }.`);
       if (name === 'permissions') report(key, '« permissions » est ignoré à cet endroit. Écris dw: { permissions: { mode: "…" } }.');

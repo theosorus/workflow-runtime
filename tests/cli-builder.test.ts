@@ -113,6 +113,31 @@ describe('dw builder', () => {
     expect(executor.prompts[0]).toContain('dw.executor: "codex"');
   });
 
+  it('garde trois questions de quatre choix au plus au lieu de refuser la réponse', async () => {
+    const executor = new FakeExecutor({ respond: () => ({
+      structured: {
+        message: 'Quelques précisions.', script: '',
+        questions: Array.from({ length: 5 }, (_, index) => ({ prompt: `Question ${index + 1}`, choices: ['a', 'b', 'c', 'd', 'e', 'f'] })),
+      },
+    }) });
+    const reply = await buildWorkflowTurn(validateBuilderRequest(request), executor);
+    expect(reply.questions).toHaveLength(3);
+    expect(reply.questions?.every(({ choices }) => choices.length === 4)).toBe(true);
+    expect(reply).not.toHaveProperty('error');
+  });
+
+  it('redemande une fois une réponse au mauvais format, en disant pourquoi', async () => {
+    let turn = 0;
+    const executor = new FakeExecutor({ respond: () => (++turn === 1
+      ? { structured: { message: 'Sans script.' } }
+      : { structured: { message: 'Voici.', script: '', questions: [] } }) });
+    const progress: BuilderProgress[] = [];
+    const reply = await buildWorkflowTurn(validateBuilderRequest(request), executor, { onProgress: (event) => progress.push(event) });
+    expect(reply.message).toBe('Voici.');
+    expect(progress.filter(({ type }) => type === 'repair')).toMatchObject([{ attempt: 2, issues: [{ code: 'STRUCTURED_OUTPUT' }] }]);
+    expect(executor.prompts.at(-1)).toContain('ne respectait pas le format attendu');
+  });
+
   it('signale une proposition invalide et conserve la réponse de discussion', async () => {
     const executor = new FakeExecutor({ respond: () => ({
       structured: { message: 'Voilà.', script: 'export const meta =', questions: [] },
@@ -286,5 +311,57 @@ return agent('e' + b + c, { dw: { executor: "claude-code", /* gardé */ skills: 
     expect(await stream({ ...direct, size: 'énorme' })).toMatchObject({
       code: 1, lines: [{ version: 1, type: 'builder.result', error: { code: 'INVALID_ARGUMENT' } }],
     });
+  });
+});
+
+describe('harnais imposés depuis l’interface', () => {
+  const ask = { messages: [{ role: 'user', content: 'Audite le projet puis relis.' }], size: 'small', clarify: false };
+  const script = (executor: string) => `${META}\nconst a = await agent("Audite", { label: "Auditer", dw: { executor: "opencode" } });\n`
+    + `return await agent("Relis " + a, { label: "Relire"${executor} });`;
+
+  it('valide la liste, accepte les alias et refuse un harnais inconnu', () => {
+    expect(validateBuilderRequest({ ...ask, allowedHarnesses: ['claude', 'opencode', 'claude-code'] }).allowedHarnesses)
+      .toEqual(['claude-code', 'opencode']);
+    for (const allowedHarnesses of [[], ['fake'], ['gemini'], 'codex']) {
+      expect(() => validateBuilderRequest({ ...ask, allowedHarnesses })).toThrow('harnais imposés');
+    }
+  });
+
+  it('dit la règle au Builder et prend un harnais imposé par défaut', async () => {
+    const executor = new FakeExecutor({ id: 'codex', respond: () => ({ structured: { message: 'ok', script: '', questions: [] } }) });
+    await buildWorkflowTurn(validateBuilderRequest({ ...ask, allowedHarnesses: ['opencode'],
+      harnesses: [{ id: 'codex', models: ['gpt-x'] }, { id: 'opencode', models: ['p/m'] }] }), executor);
+    const prompt = executor.prompts[0] ?? '';
+    expect(prompt).toContain('Harnais imposés par l’utilisateur');
+    expect(prompt).toContain('dw.executor: "opencode"');
+    expect(prompt).not.toContain('gpt-x');
+    expect(prompt).not.toContain('"allowedHarnesses"');
+  });
+
+  it('fait corriger un agent sans harnais ou sur un harnais exclu, puis transmet le script corrigé', async () => {
+    const answers = [script(''), script(', dw: { executor: "codex" }'), script(', dw: { executor: "opencode" }')];
+    const executor = new FakeExecutor({ respond: () => ({ structured: { message: 'Voici.', script: answers.shift()!, questions: [] } }) });
+    const progress: BuilderProgress[] = [];
+    const reply = await buildWorkflowTurn(validateBuilderRequest({ ...ask, allowedHarnesses: ['opencode'] }), executor,
+      { onProgress: (event) => progress.push(event) });
+    expect(progress.filter(({ type }) => type === 'repair').map((event) => 'issues' in event ? event.issues[0]?.code : '')).toEqual(['HARNESS_NOT_ALLOWED', 'HARNESS_NOT_ALLOWED']);
+    expect(executor.prompts[1]).toContain('ne précise pas son harnais');
+    expect(executor.prompts[2]).toContain('« codex » n’a pas été choisi');
+    expect(reply.script).toContain('executor: "opencode" } });');
+    expect(reply).not.toHaveProperty('issues');
+  });
+
+  it('ne transmet jamais un script qui garde un harnais exclu', async () => {
+    const executor = new FakeExecutor({ respond: () => ({ structured: { message: 'Voici.', script: script(', dw: { executor: "codex" }'), questions: [] } }) });
+    const reply = await buildWorkflowTurn(validateBuilderRequest({ ...ask, allowedHarnesses: ['opencode'] }), executor);
+    expect(reply).not.toHaveProperty('script');
+    expect(reply.issues).toMatchObject([{ code: 'HARNESS_NOT_ALLOWED', line: 3 }]);
+    expect(reply.message).toContain('harnais que tu n’as pas choisi');
+  });
+
+  it('respecte le choix dans la simulation', async () => {
+    const { reply } = await callBuilder({ ...request, clarify: false, allowedHarnesses: ['codex'] } as typeof request);
+    expect(reply.script).toContain('executor: "codex"');
+    expect(reply.script).not.toContain('claude-code');
   });
 });

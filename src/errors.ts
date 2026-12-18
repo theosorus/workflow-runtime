@@ -13,6 +13,7 @@ const ERROR_CODES = [
   // Primitive misuse inside a script
   'INVALID_ARGUMENT',
   'INVALID_OPTION',
+  'HARNESS_NOT_ALLOWED',
   'INVALID_SCHEMA',
   'STRUCTURED_OUTPUT',
   'ITEM_CAP',

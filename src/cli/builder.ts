@@ -11,6 +11,9 @@ import { reviewProposal, type BuilderHarness, type ProposalReview } from './buil
 
 /** Extra attempts given to the model when its script is refused. */
 const MAX_REPAIRS = 2;
+/** The prompt asks for one to three questions of two to four choices. Extra ones are dropped, not refused. */
+const MAX_QUESTIONS = 3;
+const MAX_CHOICES = 4;
 /** A catalog can hold hundreds of models: past this, only those the conversation names are listed. */
 const MAX_LISTED_MODELS = 60;
 
@@ -59,12 +62,12 @@ return await agent(args.prompt, {
       message: { type: "string" },
       script: { type: "string" },
       questions: {
-        type: "array", maxItems: 3,
+        type: "array",
         items: {
           type: "object",
           properties: {
             prompt: { type: "string" },
-            choices: { type: "array", minItems: 2, maxItems: 4, items: { type: "string" } },
+            choices: { type: "array", items: { type: "string" } },
           },
           required: ["prompt", "choices"],
           additionalProperties: false,
@@ -99,6 +102,11 @@ export interface BuilderRequest {
   constraints?: string[];
   /** Harnesses the workflow may run on, with the models known for each. */
   harnesses?: BuilderHarness[];
+  /**
+   * Harnesses the user imposed outside the conversation, for instance with a
+   * button. Every agent of the proposal must name one of them: checked on output.
+   */
+  allowedHarnesses?: string[];
 }
 
 export interface BuilderReply {
@@ -130,7 +138,7 @@ function asRecord(raw: unknown): Record<string, unknown> | undefined {
 export function validateBuilderRequest(raw: unknown): BuilderRequest {
   const request = asRecord(raw);
   if (!request) throw invalid('La requête du builder doit être un objet JSON.');
-  const { messages, script, size, clarify, readOnly, constraints, harnesses } = request;
+  const { messages, script, size, clarify, readOnly, constraints, harnesses, allowedHarnesses } = request;
   if (!Array.isArray(messages) || messages.length === 0) throw invalid('La conversation doit contenir une demande.');
   const transcript = messages.map((raw: unknown): BuilderMessage => {
     const { role, content } = asRecord(raw) ?? {};
@@ -157,7 +165,18 @@ export function validateBuilderRequest(raw: unknown): BuilderRequest {
     ...(script === undefined ? {} : { script }),
     ...(constraints === undefined ? {} : { constraints }),
     ...(harnesses === undefined ? {} : { harnesses: validateHarnesses(harnesses) }),
+    ...(allowedHarnesses === undefined ? {} : { allowedHarnesses: validateAllowed(allowedHarnesses) }),
   };
+}
+
+const WORKFLOW_HARNESSES = ['claude-code', 'codex', 'opencode'];
+
+function validateAllowed(raw: unknown): string[] {
+  const refuse = () => invalid(`Les harnais imposés doivent être une liste non vide parmi ${WORKFLOW_HARNESSES.join(', ')}.`);
+  if (!Array.isArray(raw) || raw.length === 0 || !raw.every((id) => typeof id === 'string')) throw refuse();
+  const ids = [...new Set(raw.map((id: string) => canonicalExecutorId(id.trim())))];
+  if (!ids.every((id) => WORKFLOW_HARNESSES.includes(id))) throw refuse();
+  return ids;
 }
 
 function validateHarnesses(raw: unknown): BuilderHarness[] {
@@ -241,7 +260,18 @@ export async function buildWorkflowTurn(request: BuilderRequest, executor: Execu
   try {
     const overview = project === undefined ? undefined : await describeProject(project);
     const prompt = turnPrompt(request, executor.id, project === undefined ? undefined : { root: project, overview: overview ?? '' });
-    let run = await ask(prompt, 1);
+    let run: RunResult;
+    try {
+      run = await ask(prompt, 1);
+    } catch (error) {
+      // A light model sometimes misses the format once. Say what was wrong and ask again.
+      if (!(error instanceof RunFailedError) || error.code !== 'STRUCTURED_OUTPUT' || signal?.aborted
+        || (deadline !== undefined && Date.now() >= deadline)) throw error;
+      const problem = error.message.split('returned no valid structured output: ').at(-1) ?? error.message;
+      onProgress?.({ type: 'repair', attempt: 2, issues: [{ code: 'STRUCTURED_OUTPUT', message: problem }] });
+      run = await ask(`${prompt}\n\nCorrection demandée\nTa réponse précédente ne respectait pas le format attendu : ${problem}\n`
+        + 'Réponds de nouveau, uniquement via les champs du schéma.', 2);
+    }
     let answer = readAnswer(run);
     if (!answer) {
       // Keep the cause reported by the harness (AUTH, USAGE_LIMIT...): the client
@@ -251,7 +281,8 @@ export async function buildWorkflowTurn(request: BuilderRequest, executor: Execu
         cause?.message ?? 'Le builder n’a pas produit de réponse exploitable.');
     }
     const { questions, questioned } = answer;
-    const review = (source: string) => reviewProposal(source, request.harnesses ?? [], executor.id === 'fake' ? undefined : executor.id);
+    const review = (source: string) => reviewProposal(source, request.harnesses ?? [], executor.id === 'fake' ? undefined : executor.id,
+      request.allowedHarnesses);
     let proposal: ProposalReview | undefined = answer.script.trim() && !questioned ? review(answer.script) : undefined;
 
     for (let attempt = 2; proposal && proposal.issues.length > 0 && attempt <= MAX_REPAIRS + 1; attempt++) {
@@ -277,10 +308,14 @@ export async function buildWorkflowTurn(request: BuilderRequest, executor: Execu
     }
 
     const used = run.agents[0]?.harness?.model;
+    // A harness the user excluded would be allowed at launch by the script itself: never hand it over.
+    const forbidden = proposal?.issues.some((issue) => issue.code === 'HARNESS_NOT_ALLOWED') === true;
+    if (proposal && forbidden) proposal = { issues: proposal.issues };
     const refused = proposal !== undefined && proposal.script === undefined;
     return {
       version: 1,
-      message: answer.message + (refused ? '\n\nLe runtime a rejeté le script proposé. Demande-moi de le corriger.' : ''),
+      message: answer.message + (forbidden ? '\n\nLe script proposé utilise un harnais que tu n’as pas choisi. Il n’est pas transmis. Demande-moi de le corriger.'
+        : refused ? '\n\nLe runtime a rejeté le script proposé. Demande-moi de le corriger.' : ''),
       usage: { input: usage.input, output: usage.output },
       ...(used === undefined ? {} : { model: used }),
       ...(questions.length ? { questions } : {}),
@@ -309,17 +344,24 @@ function readAnswer(run: RunResult): BuilderAnswer | undefined {
   const raw = reply?.['questions'];
   if (typeof message !== 'string' || !message.trim() || typeof script !== 'string' || !Array.isArray(raw)) return undefined;
   const questions = (raw as BuilderQuestion[]).flatMap(({ prompt, choices }) => {
-    const unique = [...new Set(choices.map((choice) => choice.trim()).filter(Boolean))];
+    const unique = [...new Set(choices.map((choice) => choice.trim()).filter(Boolean))].slice(0, MAX_CHOICES);
     return prompt.trim() && unique.length >= 2 ? [{ prompt: prompt.trim(), choices: unique }] : [];
-  });
+  }).slice(0, MAX_QUESTIONS);
   return { message, script, questions, questioned: raw.length > 0 };
 }
 
-function turnPrompt({ harnesses, ...context }: BuilderRequest, executorId: string, project?: { root: string; overview: string }): string {
+function turnPrompt({ harnesses, allowedHarnesses: allowed, ...context }: BuilderRequest, executorId: string, project?: { root: string; overview: string }): string {
   const clarification = context.clarify && context.messages.length === 1
     ? 'Pour ce premier tour, propose une à trois clarifications dans questions, chacune avec des choix cliquables, et laisse script vide.\n\n' : '';
-  const routing = executorId === 'fake' ? ''
-    : `Harnais par défaut. Pour chaque agent dont ni l’utilisateur ni le script courant ne fixe le harnais, écris dw.executor: ${JSON.stringify(executorId)} dans ses options.\n\n`;
+  const fallback = allowed === undefined || allowed.includes(executorId) ? executorId : allowed[0];
+  const routing = fallback === 'fake' ? ''
+    : `Harnais par défaut. Pour chaque agent dont ni l’utilisateur ni le script courant ne fixe le harnais, écris dw.executor: ${JSON.stringify(fallback)} dans ses options.\n\n`;
+  const imposed = allowed === undefined ? '' : `Harnais imposés par l’utilisateur
+L’utilisateur a choisi dans l’interface les harnais de ce workflow : ${allowed.map((id) => JSON.stringify(id)).join(', ')}. C’est une règle, vérifiée sur ta réponse.
+- Chaque appel agent() écrit dw.executor avec l’un de ces identifiants, en toutes lettres.
+- N’utilise aucun autre harnais, même si la conversation ou le script courant en nomme un. Remplace-le et signale-le dans message.
+${allowed.length > 1 ? '- Répartis les rôles entre ces harnais selon la demande. Sans indication, choisis celui qui convient le mieux à chaque rôle.\n' : ''}
+`;
   const folder = project === undefined ? '' : `Projet de l’utilisateur
 Le workflow travaillera dans ${project.root}. Tu en connais la carte ci-dessous : arborescence, instructions, commandes et état Git. L’outil glob te permet d’en explorer la structure, par exemple les fichiers d’un dossier que l’aperçu résume.
 - Tu conçois le workflow, tu ne fais pas son travail. Ne cherche pas la cause des problèmes, ne lis pas le code et n’écris dans les consignes aucune hypothèse sur son contenu : les agents du workflow liront, analyseront et décideront.
@@ -334,7 +376,8 @@ ${project.overview}
 `;
   const access = context.readOnly ? 'Demande la lecture seule à chaque agent avec dw.permissions.mode: "read-only".\n\n' : '';
   return `${AUTHORING_SKILL}\n\nDirective de taille\n${SIZE_GUIDANCE[context.size]}\n\n`
-    + `${folder}${clarification}${describeHarnesses(harnesses, context.messages)}${routing}${access}Contexte du tour au format JSON\n${JSON.stringify(context)}`;
+    + `${folder}${clarification}${imposed}${describeHarnesses(harnesses?.filter(({ id }) => allowed === undefined || allowed.includes(id)), context.messages)}`
+    + `${routing}${access}Contexte du tour au format JSON\n${JSON.stringify(context)}`;
 }
 
 function describeHarnesses(harnesses: BuilderHarness[] | undefined, messages: BuilderMessage[]): string {

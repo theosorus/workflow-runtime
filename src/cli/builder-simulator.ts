@@ -46,7 +46,9 @@ export function createSimulatedBuilder(request: BuilderRequest): FakeExecutor {
         questions: [],
       } };
     }
-    const harnesses = namedHarnesses(text);
+    // Harnesses chosen with a button win over those written in the request.
+    const harnesses = request.allowedHarnesses?.map((id) => HARNESS_NAMES.find((harness) => harness.id === id)!).filter(Boolean)
+      ?? namedHarnesses(text);
     if (harnesses.length > 0) return { structured: routedExample(task, harnesses, request.readOnly === true) };
     const access = request.readOnly ? ', dw: { permissions: { mode: "read-only" } }' : '';
     return { structured: {
