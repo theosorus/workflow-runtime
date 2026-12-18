@@ -12,7 +12,13 @@ export { HARNESS_CONFIG_ENV, readHarnessConfiguration, type HarnessConfiguration
 
 export const BUILTIN_EXECUTOR_IDS = ['fake', 'claude-code', 'codex', 'opencode'] as const;
 
-export function createBuiltinExecutor(id: string, configuration?: HarnessConfiguration, options?: { builder?: boolean }): Executor {
+/**
+ * `builder`: the authoring agent, without plugins, hooks, MCP or session.
+ * `readTools`: what it may use on the project folder, read-only. Without a
+ * folder it has no tool at all.
+ */
+export function createBuiltinExecutor(id: string, configuration?: HarnessConfiguration,
+  options?: { builder?: boolean; readTools?: readonly string[] }): Executor {
   if (id === 'fake') return new FakeExecutor();
   if (id !== 'claude-code' && id !== 'codex' && id !== 'opencode') {
     throw new WorkflowError('UNKNOWN_EXECUTOR', 'Harnais inconnu');
@@ -22,7 +28,7 @@ export function createBuiltinExecutor(id: string, configuration?: HarnessConfigu
   const profile: HarnessProfile | undefined = builder
     ? {
       ...(configured?.provider === undefined ? {} : { provider: configured.provider }),
-      permissions: { mode: 'read-only', tools: { allow: [] } },
+      permissions: { mode: 'read-only', tools: { allow: [...(options?.readTools ?? [])] } },
       mcpServers: {},
     }
     : configured;
@@ -37,7 +43,7 @@ export function createBuiltinExecutor(id: string, configuration?: HarnessConfigu
     ? { original: provider.id, internal: `${provider.id}-dw-${nonce}` }
     : undefined;
   const openCodeProvider = alias === undefined ? provider : { ...provider, id: alias.internal };
-  const base = id === 'claude-code' ? new ClaudeCodeExecutor(claudeProfile(provider, builder))
+  const base = id === 'claude-code' ? new ClaudeCodeExecutor(claudeProfile(provider, builder, (options?.readTools?.length ?? 0) > 0))
     : id === 'codex' ? new CodexExecutor({ ...(provider === undefined ? {} : { provider }), builder })
       : new OpenCodeExecutor(openCodeProfile(openCodeProvider, undefined, builder));
 
@@ -115,7 +121,7 @@ function renameProvider(model: string, from: string, to: string): string {
   return model.startsWith(from + '/') ? to + model.slice(from.length) : model;
 }
 
-function claudeProfile(provider: ProfileProvider | undefined, builder: boolean): ClaudeCodeExecutorOptions {
+function claudeProfile(provider: ProfileProvider | undefined, builder: boolean, exploring = false): ClaudeCodeExecutorOptions {
   const env: NodeJS.ProcessEnv = {};
   if (provider?.baseURL !== undefined) {
     env['ANTHROPIC_BASE_URL'] = provider.baseURL;
@@ -134,7 +140,8 @@ function claudeProfile(provider: ProfileProvider | undefined, builder: boolean):
   }
   return {
     ...(Object.keys(env).length === 0 ? {} : { env }),
-    ...(builder ? { settingSources: [], persistSession: false, disableAllHooks: true, maxTurns: 4 } : {}),
+    // Each search is a turn: exploring the structure needs a little room.
+    ...(builder ? { settingSources: [], persistSession: false, disableAllHooks: true, maxTurns: exploring ? 16 : 4 } : {}),
   };
 }
 

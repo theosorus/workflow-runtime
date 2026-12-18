@@ -66,6 +66,8 @@ La réponse `version: 1` contient `message` et `usage`. Un tour de clarification
 
 Avec `--format ndjson`, le tour émet une ligne `builder.start`, des lignes `builder.activity` (`attempt`, `activity`) et `builder.repair` (`attempt`, `issues`) avant chaque correction, puis une seule ligne finale `builder.result` avec les champs de la réponse ou `error`. Chaque ligne porte `version: 1`.
 
+Avec `--cwd <dossier>`, le Builder travaille sur ce projet, comme un agent ouvert dans le dossier. Chaque tour reçoit un aperçu préparé par `dw` : arborescence sans les fichiers ignorés par Git ni les dépendances, fichiers d’instructions (`AGENTS.md`, `CLAUDE.md`, README), commandes du manifeste et état Git. Le Builder conçoit le workflow sans faire son travail : il ne lit pas le code, et `glob` lui sert seulement à explorer la structure. Lire et diagnostiquer reviennent aux agents du workflow. Claude Code et OpenCode appliquent cette restriction. Codex ne sait pas restreindre ses outils un par un : chez lui, elle passe par la consigne et l’écart est signalé. Le contenu des fichiers de secrets (`.env`, clés) n’est jamais lu pour l’aperçu. Les explorations apparaissent dans les lignes `builder.activity`. Sans `--cwd`, le Builder n’a aucun outil.
+
 Pour un tour réel, sélectionne le harnais avec `--executor` et, si tu veux, son modèle avec `--model`. Sans modèle, le harnais utilise son réglage par défaut. `--permissions` applique l’autorisation de modèles du lancement. Tu peux transmettre une requête sauvegardée dans un fichier avec `--request @conversation.json`.
 
 ### Découvrir les modèles d’un harnais

@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
-import { buildWorkflowTurn, validateBuilderRequest } from './cli/builder.js';
+import { buildWorkflowTurn, PROJECT_TOOLS, validateBuilderRequest } from './cli/builder.js';
 import { createSimulatedBuilder } from './cli/builder-simulator.js';
 import { commandHelp, commandUsage, isCommand, type Command } from './cli/help.js';
 import { listWorkflowRuns } from './cli/history.js';
@@ -327,7 +327,7 @@ async function executeBuilder(
       throw new WorkflowError('INVALID_ARGUMENT', '--cwd doit désigner un dossier existant.');
     }
     const executor = id === 'fake' ? createSimulatedBuilder(request)
-      : createBuiltinExecutor(id, profileConfiguration(profileEnvironment), { builder: true });
+      : createBuiltinExecutor(id, profileConfiguration(profileEnvironment), { builder: true, ...(cwd === undefined ? {} : { readTools: PROJECT_TOOLS }) });
     if (format === 'ndjson') emit('start');
     const reply = await buildWorkflowTurn(request, executor, {
       ...(model === undefined ? {} : { model }),
