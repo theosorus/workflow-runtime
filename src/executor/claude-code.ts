@@ -188,24 +188,24 @@ export function translateClaudePermissions(permissions: AgentPermissions): Claud
     gaps.push({
       kind: 'tool-lists',
       tools: refused,
-      message: `Outils refusés en lecture seule car ils peuvent écrire ou n’offrent aucune garantie · ${refused.join(', ')}`,
+      message: `Outils refusés en lecture seule car ils peuvent écrire ou n’offrent aucune garantie · ${refused.join(', ')}`, messageKey: 'permission.toolsRefusedReadOnly', params: { tools: refused.join(', ') }, origin: 'runtime',
     });
   }
   if (unknown.length > 0) {
-    gaps.push({ kind: 'tool-lists', tools: unknown, message: `Outils refusés faute d’équivalent dans Claude Code · ${unknown.join(', ')}` });
+    gaps.push({ kind: 'tool-lists', tools: unknown, message: `Outils refusés faute d’équivalent dans Claude Code · ${unknown.join(', ')}`, messageKey: 'permission.toolsWithoutEquivalent', params: { harness: 'Claude Code', tools: unknown.join(', ') }, origin: 'runtime' });
   }
   if (mcpAllowed.length > 0) {
     gaps.push({
       kind: 'tool-lists',
       tools: mcpAllowed,
       message:
-        'Claude Code ne peut pas masquer uniquement les outils MCP absents de cette liste. Les autres restent disponibles selon les permissions des réglages.',
+        'Claude Code ne peut pas masquer uniquement les outils MCP absents de cette liste. Les autres restent disponibles selon les permissions des réglages.', messageKey: 'harness.claude.mcpAllowList', origin: 'runtime',
     });
   }
   if (readOnly) {
     gaps.push({
       kind: 'read-only',
-      message: 'Claude Code limite les outils de l’agent. Les hooks configurés peuvent encore écrire. Le journal en tient compte à la reprise.',
+      message: 'Claude Code limite les outils de l’agent. Les hooks configurés peuvent encore écrire. Le journal en tient compte à la reprise.', messageKey: 'harness.claude.readOnlyLimit', origin: 'runtime',
     });
   }
 
@@ -235,7 +235,7 @@ export class ClaudeCodeExecutor implements Executor {
   plan(input: CallPlanInput): CallPlan {
     const plan = translateClaudePermissions(input.permissions);
     if (plan.strictMcpConfig && Object.keys(input.mcpServers ?? {}).length > 0) {
-      plan.gaps.push({ kind: 'mcp', message: 'La politique d’outils de Claude Code exclut les serveurs MCP sélectionnés.' });
+      plan.gaps.push({ kind: 'mcp', message: 'La politique d’outils de Claude Code exclut les serveurs MCP sélectionnés.', messageKey: 'harness.claude.mcpExcluded', origin: 'runtime' });
     }
     return { gaps: plan.gaps, readOnly: plan.readOnly };
   }

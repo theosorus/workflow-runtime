@@ -238,8 +238,11 @@ export class FileJournal implements Journal {
     const state = parseJournal(await readFile(this.path), this.runId);
     const previous = state.generations.at(-1);
     if (previous !== undefined && previous.simulated !== run.simulated) {
-      const hint = previous.simulated ? 'reprends la simulation avec --simulate' : 'lance une nouvelle simulation avec dw run --simulate';
-      throw new WorkflowError('JOURNAL_MODE_MISMATCH', `Le mode demandé diffère de celui du run « ${this.runId} ». Pour continuer, ${hint}.`);
+      const messageKey = previous.simulated ? 'journal.modeMismatchResume' : 'journal.modeMismatchStart';
+      const message = previous.simulated
+        ? `Le mode demandé diffère de celui du run « ${this.runId} ». Pour continuer, reprends la simulation avec --simulate.`
+        : `Le mode demandé diffère de celui du run « ${this.runId} ». Pour continuer, lance une nouvelle simulation avec dw run --simulate.`;
+      throw new WorkflowError('JOURNAL_MODE_MISMATCH', message, { messageKey, params: { runId: this.runId } });
     }
     const crashedWriter = previous !== undefined && previous.status === undefined &&
       state.entries.some((call) => call.generation === previous.generation && call.canWrite && call.outcome === undefined);

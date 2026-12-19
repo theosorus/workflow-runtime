@@ -1,6 +1,7 @@
 import { readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { WorkflowError } from '../errors.js';
+import type { MessageParams } from '../i18n.js';
 import { canonicalJson, sha256 } from '../runtime/hash.js';
 import { resolveTool } from './tools.js';
 import type { AgentPermissions, CallPlanInput, PermissionMode, ToolLists } from './types.js';
@@ -57,9 +58,9 @@ export function readHarnessConfiguration(raw?: string): HarnessConfiguration | u
   if (raw === undefined) return undefined;
   let input: unknown;
   try { input = JSON.parse(raw) as unknown; }
-  catch { throw invalid(`${HARNESS_CONFIG_ENV} doit contenir du JSON valide`); }
+  catch { throw invalid(`${HARNESS_CONFIG_ENV} doit contenir du JSON valide`, 'profile.envInvalidJson', { env: HARNESS_CONFIG_ENV }); }
   const root = object(input, HARNESS_CONFIG_ENV, ['version', 'executors', 'revision']);
-  if (root['version'] !== 1) throw invalid(`${HARNESS_CONFIG_ENV}.version doit valoir 1`);
+  if (root['version'] !== 1) throw invalid(`${HARNESS_CONFIG_ENV}.version doit valoir 1`, 'profile.envVersion', { env: HARNESS_CONFIG_ENV });
   const map = object(root['executors'], 'executors', ['claude-code', 'codex', 'opencode']);
   const executors: HarnessConfiguration['executors'] = {};
   for (const id of ['claude-code', 'codex', 'opencode'] as const) {
@@ -67,10 +68,10 @@ export function readHarnessConfiguration(raw?: string): HarnessConfiguration | u
     const profile = object(map[id], id, ['provider', 'permissions', 'skills', 'mcpServers']);
     const provider = profile['provider'] === undefined ? undefined : parseProvider(profile['provider']);
     if (id === 'opencode' && provider !== undefined && provider.id === undefined) {
-      throw invalid('Le fournisseur OpenCode requiert un identifiant');
+      throw invalid('Le fournisseur OpenCode requiert un identifiant', 'profile.opencodeProviderId');
     }
     if (id === 'codex' && provider?.adapter === 'anthropic') {
-      throw invalid('Un fournisseur Codex personnalisé doit exposer une API Responses');
+      throw invalid('Un fournisseur Codex personnalisé doit exposer une API Responses', 'profile.codexResponsesApi');
     }
     executors[id] = {
       ...(provider === undefined ? {} : { provider }),
@@ -91,10 +92,10 @@ export function applyProfile(
 ): PreparedAgentProfile {
   const permissions = restrictPermissions(input.permissions, profile?.permissions);
   const allSkills = new Map(profile?.skills?.map((skill) => [skill.name, skill]));
-  const skills = select(selection.skills, allSkills, 'skill').map(([name, skill]) => [name, readSkill(skill)] as const);
+  const skills = select(selection.skills, allSkills, 'skill', 'profile.skillUnavailable').map(([name, skill]) => [name, readSkill(skill)] as const);
   const allServers = profile?.mcpServers;
   const managedMcp = allServers !== undefined || selection.mcpServers !== undefined;
-  const requested = select(selection.mcpServers, new Map(Object.entries(allServers ?? {})), 'serveur MCP');
+  const requested = select(selection.mcpServers, new Map(Object.entries(allServers ?? {})), 'serveur MCP', 'profile.mcpUnavailable');
   const mcpRemoved = permissions.mode === 'read-only' && requested.length > 0;
   const mcpServers: Record<string, ProfileMcpServer> | undefined = managedMcp
     ? Object.fromEntries(mcpRemoved ? [] : requested)
@@ -126,11 +127,11 @@ export function applyProfile(
   };
 }
 
-function select<T>(names: readonly string[] | undefined, configured: Map<string, T>, category: string): [string, T][] {
+function select<T>(names: readonly string[] | undefined, configured: Map<string, T>, category: string, key: 'profile.skillUnavailable' | 'profile.mcpUnavailable'): [string, T][] {
   if (names === undefined) return [...configured];
   return [...new Set(names)].map((name) => {
     const value = configured.get(name);
-    if (value === undefined) throw new WorkflowError('CAPABILITY', `Le ${category} « ${name} » n’est pas disponible dans le profil du harnais`);
+    if (value === undefined) throw new WorkflowError('CAPABILITY', `Le ${category} « ${name} » n’est pas disponible dans le profil du harnais`, { messageKey: key, params: { name } });
     return [name, value];
   });
 }
@@ -142,7 +143,7 @@ function readSkill(skill: ProfileSkill): string {
     if (!stat.isFile()) throw new Error();
     return readFileSync(path, 'utf8');
   } catch {
-    throw new WorkflowError('CAPABILITY', `Impossible de lire le fichier du skill « ${skill.name} »`);
+    throw new WorkflowError('CAPABILITY', `Impossible de lire le fichier du skill « ${skill.name} »`, { messageKey: 'profile.skillUnreadable', params: { name: skill.name } });
   }
 }
 
@@ -174,10 +175,10 @@ function parseProvider(raw: unknown): ProfileProvider {
   const apiKey = optionalText(value['apiKey'], 'provider.apiKey');
   const apiKeyMode = value['apiKeyMode'];
   const adapter = value['adapter'];
-  if (id !== undefined && !/^[\w.-]+$/.test(id)) throw invalid('Identifiant de fournisseur invalide');
-  if (apiKeyMode !== undefined && apiKeyMode !== 'api-key' && apiKeyMode !== 'bearer') throw invalid('provider.apiKeyMode invalide');
+  if (id !== undefined && !/^[\w.-]+$/.test(id)) throw invalid('Identifiant de fournisseur invalide', 'profile.providerIdInvalid');
+  if (apiKeyMode !== undefined && apiKeyMode !== 'api-key' && apiKeyMode !== 'bearer') throw invalid('provider.apiKeyMode invalide', 'profile.apiKeyModeInvalid');
   if (adapter !== undefined && adapter !== 'openai-compatible' && adapter !== 'openai' && adapter !== 'anthropic') {
-    throw invalid('provider.adapter invalide');
+    throw invalid('provider.adapter invalide', 'profile.adapterInvalid');
   }
   const baseURL = value['baseURL'] === undefined ? undefined : url(value['baseURL'], 'provider.baseURL');
   return {
@@ -194,7 +195,7 @@ function parseProvider(raw: unknown): ProfileProvider {
 function parsePermissions(raw: unknown): NonNullable<HarnessProfile['permissions']> {
   const value = object(raw, 'permissions', ['mode', 'tools']);
   const mode = value['mode'];
-  if (mode !== undefined && mode !== 'read-only' && mode !== 'write') throw invalid('permissions.mode invalide');
+  if (mode !== undefined && mode !== 'read-only' && mode !== 'write') throw invalid('permissions.mode invalide', 'profile.permissionsModeInvalid');
   const rawTools = value['tools'];
   const tools = rawTools === undefined ? undefined : object(rawTools, 'permissions.tools', ['allow', 'deny']);
   return {
@@ -207,13 +208,13 @@ function parsePermissions(raw: unknown): NonNullable<HarnessProfile['permissions
 }
 
 function parseSkills(raw: unknown): ProfileSkill[] {
-  if (!Array.isArray(raw)) throw invalid('skills doit contenir une liste');
+  if (!Array.isArray(raw)) throw invalid('skills doit contenir une liste', 'profile.skillsNotList');
   const seen = new Set<string>();
   return raw.map((entry: unknown) => {
     const value = object(entry, 'skill', ['name', 'path']);
     const name = requiredText(value['name'], 'skill.name');
     const path = requiredText(value['path'], 'skill.path');
-    if (seen.has(name)) throw invalid('Chaque skill doit avoir un nom unique');
+    if (seen.has(name)) throw invalid('Chaque skill doit avoir un nom unique', 'profile.skillNameDuplicate');
     seen.add(name);
     return { name, path };
   });
@@ -222,17 +223,17 @@ function parseSkills(raw: unknown): ProfileSkill[] {
 function parseMcpServers(raw: unknown): Record<string, ProfileMcpServer> {
   const map = object(raw, 'mcpServers');
   return Object.fromEntries(Object.entries(map).map(([name, entry]) => {
-    if (!/^[\w-]+$/.test(name)) throw invalid('Nom de serveur MCP invalide');
-    const value = object(entry, 'serveur MCP', ['command', 'args', 'env', 'url', 'headers']);
+    if (!/^[\w-]+$/.test(name)) throw invalid('Nom de serveur MCP invalide', 'profile.mcpNameInvalid');
+    const value = object(entry, `mcpServers.${name}`, ['command', 'args', 'env', 'url', 'headers']);
     if (value['command'] !== undefined) {
-      if (value['url'] !== undefined || value['headers'] !== undefined) throw invalid('Un serveur MCP utilise une commande ou une URL');
+      if (value['url'] !== undefined || value['headers'] !== undefined) throw invalid('Un serveur MCP utilise une commande ou une URL', 'profile.mcpCommandOrUrl');
       return [name, {
         command: requiredText(value['command'], 'mcp.command'),
         ...(value['args'] === undefined ? {} : { args: list(value['args'], 'mcp.args', true) }),
         ...(value['env'] === undefined ? {} : { env: stringMap(value['env'], 'mcp.env') }),
       }];
     }
-    if (value['env'] !== undefined || value['args'] !== undefined) throw invalid('Un serveur MCP distant utilise des en-têtes HTTP');
+    if (value['env'] !== undefined || value['args'] !== undefined) throw invalid('Un serveur MCP distant utilise des en-têtes HTTP', 'profile.mcpRemoteHeaders');
     return [name, {
       url: url(value['url'], 'mcp.url'),
       ...(value['headers'] === undefined ? {} : { headers: stringMap(value['headers'], 'mcp.headers') }),
@@ -241,8 +242,8 @@ function parseMcpServers(raw: unknown): Record<string, ProfileMcpServer> {
 }
 
 function object(value: unknown, where: string, fields?: readonly string[]): Record<string, unknown> {
-  if (value === null || typeof value !== 'object' || Array.isArray(value)) throw invalid(`${where} doit être un objet`);
-  if (fields && Object.keys(value).some((key) => !fields.includes(key))) throw invalid(`Champ inconnu dans ${where}`);
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) throw invalid(`${where} doit être un objet`, 'profile.mustBeObject', { where });
+  if (fields && Object.keys(value).some((key) => !fields.includes(key))) throw invalid(`Champ inconnu dans ${where}`, 'profile.unknownField', { where });
   return value as Record<string, unknown>;
 }
 
@@ -251,20 +252,20 @@ function optionalText(value: unknown, where: string): string | undefined {
 }
 
 function requiredText(value: unknown, where: string): string {
-  if (typeof value !== 'string' || value.trim().length === 0 || value.includes('\0')) throw invalid(`${where} doit être un texte non vide`);
+  if (typeof value !== 'string' || value.trim().length === 0 || value.includes('\0')) throw invalid(`${where} doit être un texte non vide`, 'profile.mustBeText', { where });
   return value;
 }
 
 function list(value: unknown, where: string, allowEmptyStrings = false): string[] {
   if (!Array.isArray(value) || !value.every((entry: unknown) => typeof entry === 'string' && !entry.includes('\0') && (allowEmptyStrings || entry.trim().length))) {
-    throw invalid(`${where} doit contenir des textes valides`);
+    throw invalid(`${where} doit contenir des textes valides`, 'profile.mustBeTextList', { where });
   }
   return value as string[];
 }
 
 function stringMap(value: unknown, where: string): Record<string, string> {
   return Object.fromEntries(Object.entries(object(value, where)).map(([key, value]) => {
-    if (key.length === 0 || key.includes('\0') || typeof value !== 'string' || value.includes('\0')) throw invalid(`${where} doit associer des noms à des textes`);
+    if (key.length === 0 || key.includes('\0') || typeof value !== 'string' || value.includes('\0')) throw invalid(`${where} doit associer des noms à des textes`, 'profile.mustBeTextMap', { where });
     return [key, value];
   }));
 }
@@ -272,13 +273,16 @@ function stringMap(value: unknown, where: string): Record<string, string> {
 function url(value: unknown, where: string): string {
   const raw = requiredText(value, where);
   let parsed: URL;
-  try { parsed = new URL(raw); } catch { throw invalid(`${where} doit être une URL HTTP(S) absolue`); }
+  try { parsed = new URL(raw); } catch { throw invalid(`${where} doit être une URL HTTP(S) absolue`, 'profile.urlAbsolute', { where }); }
   if ((parsed.protocol !== 'https:' && parsed.protocol !== 'http:') || parsed.username || parsed.password || parsed.hash) {
-    throw invalid(`${where} doit être une URL HTTP(S), sans identifiants ni fragment`);
+    throw invalid(`${where} doit être une URL HTTP(S), sans identifiants ni fragment`, 'profile.urlNoCredentials', { where });
   }
   return raw;
 }
 
-function invalid(message: string): WorkflowError {
-  return new WorkflowError('INVALID_RUN_OPTIONS', message);
+function invalid(message: string, messageKey?: string, params?: MessageParams): WorkflowError {
+  return new WorkflowError('INVALID_RUN_OPTIONS', message, {
+    ...(messageKey === undefined ? {} : { messageKey }),
+    ...(params === undefined ? {} : { params }),
+  });
 }

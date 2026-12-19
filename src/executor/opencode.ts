@@ -160,22 +160,22 @@ export function translateOpenCodePermissions(permissions: AgentPermissions): Ope
     gaps.push({
       kind: 'tool-lists',
       tools: refused,
-      message: `Outils refusés en lecture seule car ils peuvent écrire ou n’offrent aucune garantie · ${refused.join(', ')}`,
+      message: `Outils refusés en lecture seule car ils peuvent écrire ou n’offrent aucune garantie · ${refused.join(', ')}`, messageKey: 'permission.toolsRefusedReadOnly', params: { tools: refused.join(', ') }, origin: 'runtime',
     });
   }
-  if (unknown.length > 0) gaps.push({ kind: 'tool-lists', tools: unknown, message: `Outils refusés faute d’équivalent dans OpenCode · ${unknown.join(', ')}` });
+  if (unknown.length > 0) gaps.push({ kind: 'tool-lists', tools: unknown, message: `Outils refusés faute d’équivalent dans OpenCode · ${unknown.join(', ')}`, messageKey: 'permission.toolsWithoutEquivalent', params: { harness: 'OpenCode', tools: unknown.join(', ') }, origin: 'runtime' });
   if (allowedEditLike.length === 1 && grant.has('edit')) {
     gaps.push({
       kind: 'tool-lists',
       tools: allowedEditLike,
-      message: `Dans OpenCode, autoriser ${allowedEditLike[0]} autorise ensemble edit, write et apply_patch.`,
+      message: `Dans OpenCode, autoriser ${allowedEditLike[0]} autorise ensemble edit, write et apply_patch.`, messageKey: 'harness.opencode.allowEditLike', params: { tool: allowedEditLike[0] ?? '' }, origin: 'runtime',
     });
   }
   if (deniedEditLike.length === 1) {
     gaps.push({
       kind: 'tool-lists',
       tools: deniedEditLike,
-      message: `Dans OpenCode, interdire ${deniedEditLike[0]} interdit ensemble edit, write et apply_patch.`,
+      message: `Dans OpenCode, interdire ${deniedEditLike[0]} interdit ensemble edit, write et apply_patch.`, messageKey: 'harness.opencode.denyEditLike', params: { tool: deniedEditLike[0] ?? '' }, origin: 'runtime',
     });
   }
   return { restrictive: readOnly || allow !== undefined, grant: [...grant], deny: [...deny], gaps, readOnly };
@@ -276,20 +276,20 @@ export class OpenCodeExecutor implements Executor {
     if (plan.readOnly) {
       plan.gaps.push({
         kind: 'read-only',
-        message: 'OpenCode limite les outils de l’agent. Les extensions héritées peuvent encore écrire. Le journal en tient compte à la reprise.',
+        message: 'OpenCode limite les outils de l’agent. Les extensions héritées peuvent encore écrire. Le journal en tient compte à la reprise.', messageKey: 'harness.opencode.readOnlyLimit', origin: 'runtime',
       });
     }
     if (input.allowedModels !== undefined && plan.grant.includes('task')) {
       plan.gaps.push({
         kind: 'tool-lists',
         tools: ['task'],
-        message: 'La liste des modèles autorisés désactive la délégation dans OpenCode, car les sous-agents choisissent leur propre modèle.',
+        message: 'La liste des modèles autorisés désactive la délégation dans OpenCode, car les sous-agents choisissent leur propre modèle.', messageKey: 'harness.opencode.taskDisabled', origin: 'runtime',
       });
     }
     if (input.mcpServers !== undefined) {
       plan.gaps.push({
         kind: 'mcp',
-        message: 'OpenCode masque les outils MCP hors sélection. Des serveurs hérités peuvent être connectés par le harnais.',
+        message: 'OpenCode masque les outils MCP hors sélection. Des serveurs hérités peuvent être connectés par le harnais.', messageKey: 'harness.opencode.mcpHidden', origin: 'runtime',
       });
     }
     return { gaps: plan.gaps, readOnly: false };
@@ -474,16 +474,16 @@ class OpenCodeHub {
       const approvals = openCodeApprovalTools(plan, agent.permission);
       if (approvals.length > 0) ctx.onActivity({
         kind: 'notice', level: 'warning', code: 'APPROVAL_DENIED',
-        message: `OpenCode demande une approbation pour ${approvals.join(', ')}. Personne ne peut répondre pendant un run : refusé.`,
+        message: `OpenCode demande une approbation pour ${approvals.join(', ')}. Personne ne peut répondre pendant un run : refusé.`, messageKey: 'harness.opencode.approvalDenied', params: { tools: approvals.join(', ') }, origin: 'runtime',
       });
       if (request.allowedModels !== undefined) permission.push({ permission: 'task', pattern: '*', action: 'deny' });
       if (request.mcpServers !== undefined) {
         const list = this.api.mcpNames;
-        if (!list) return { status: 'error', error: { code: 'CAPABILITY', message: 'Impossible de vérifier la sélection MCP dans OpenCode.' } };
+        if (!list) return { status: 'error', error: { code: 'CAPABILITY', message: 'Impossible de vérifier la sélection MCP dans OpenCode.', messageKey: 'harness.opencode.mcpUnverifiable', origin: 'runtime' } };
         const names = await this.config(this.mcpNames, cacheKey, (signal) => list({ directory }, signal), request.signal);
         const selected = new Set(Object.keys(request.mcpServers));
         if ([...selected].some((name) => !names.includes(name))) {
-          return { status: 'error', error: { code: 'CAPABILITY', message: 'OpenCode n’a pas chargé tous les serveurs MCP sélectionnés.' } };
+          return { status: 'error', error: { code: 'CAPABILITY', message: 'OpenCode n’a pas chargé tous les serveurs MCP sélectionnés.', messageKey: 'harness.opencode.mcpNotLoaded', origin: 'runtime' } };
         }
         for (const name of names) {
           if (!selected.has(name)) permission.push({ permission: `${name.replace(/[^\w-]/g, '_')}_*`, pattern: '*', action: 'deny' });

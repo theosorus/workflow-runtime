@@ -1,8 +1,8 @@
 import { WorkflowError, errorInfo } from '../errors.js';
-import { harnessEnvironment } from '../i18n.js';
+import { currentLocale, harnessEnvironment } from '../i18n.js';
 import { CodexAppServer, CodexRpcError, rpcObject, waitForCodex, type RpcObject } from './codex-api.js';
 import { codexProfile } from './codex-profile.js';
-import { permissionGaps } from './permissions.js';
+import { localizeGap, permissionGaps } from './permissions.js';
 import type { ProfileProvider } from './profile.js';
 import { allowList, denyList } from './tools.js';
 import {
@@ -47,11 +47,16 @@ export class CodexExecutor implements Executor {
     if (input.allowedModels !== undefined && (input.model === undefined || !input.allowedModels.includes(input.model))) {
       throw new WorkflowError('NOT_AUTHORIZED', 'Codex requires an explicit allowed model when a model list is configured');
     }
-    const gaps = permissionGaps(input.permissions, this.capabilities);
+    const gaps = permissionGaps(input.permissions, this.capabilities).map((gap) => gap.kind === 'read-only'
+      ? localizeGap({
+        kind: 'read-only',
+        message: 'Codex limite les fichiers et le terminal à la lecture seule. Les hooks et les outils MCP configurés peuvent encore écrire.',
+        messageKey: 'harness.codex.readOnlyLimit',
+        origin: 'runtime',
+      }, currentLocale(), 'runtime')
+      : gap);
     for (const gap of gaps) {
-      if (gap.kind === 'read-only') {
-        gap.message = 'Codex limite les fichiers et le terminal à la lecture seule. Les hooks et les outils MCP configurés peuvent encore écrire.';
-      } else {
+      if (gap.kind !== 'read-only') {
         gap.tools = [...new Set([...(allowList(input.permissions.tools) ?? []), ...denyList(input.permissions.tools)])];
       }
     }
@@ -100,7 +105,7 @@ export class CodexExecutor implements Executor {
         }
         const enabled = Object.keys(actual).filter((name) => actual[name] === true);
         if (enabled.length !== expected.size || enabled.some((name) => !expected.has(name))) {
-          throw new WorkflowError('CAPABILITY', 'Codex n’a pas appliqué la sélection des serveurs MCP du profil.');
+          throw new WorkflowError('CAPABILITY', 'Codex n’a pas appliqué la sélection des serveurs MCP du profil.', { messageKey: 'harness.codex.mcpNotApplied' });
         }
       }
       result = await this.runTurn(server, turn, request, ctx);
@@ -193,7 +198,7 @@ async function codexMcpServers(server: CodexAppServer, request: AgentRequest): P
   const result = await waitForCodex(server.request('config/read', { cwd: request.cwd }),
     AbortSignal.any([request.signal, AbortSignal.timeout(START_TIMEOUT_MS)]));
   if (result['config'] === null || typeof result['config'] !== 'object') {
-    throw new WorkflowError('CAPABILITY', 'Impossible de vérifier les serveurs MCP de Codex.');
+    throw new WorkflowError('CAPABILITY', 'Impossible de vérifier les serveurs MCP de Codex.', { messageKey: 'harness.codex.mcpUnverifiable' });
   }
   return Object.fromEntries(Object.entries(rpcObject(rpcObject(result['config'])['mcp_servers']))
     .map(([name, configuration]) => [name, rpcObject(configuration)['enabled'] !== false]));
