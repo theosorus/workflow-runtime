@@ -1,7 +1,7 @@
 import { ScriptLoadError, createScriptIssue, type ScriptIssue } from '../errors.js';
 import { currentLocale, withLocale, type Language, type MessageParams } from '../i18n.js';
 import { BUILTIN_EXECUTOR_IDS } from '../executor/configuration.js';
-import { agentCalls, literalEntries, literalText, property, type AnyNode } from '../script/ast.js';
+import { agentCalls, isIdentifier, literalEntries, literalText, property, walk, type AnyNode } from '../script/ast.js';
 import { canonicalizeHarnessOptions } from '../script/canonical.js';
 import { canonicalExecutorId } from '../script/dw-options.js';
 import { analyzeScript } from '../script/load.js';
@@ -48,6 +48,10 @@ function reviewProposalLocalized(source: string, harnesses: readonly BuilderHarn
   const report = (node: AnyNode, message: string, messageKey: string, params: MessageParams = {}) => {
     issues.push(createScriptIssue('INVALID_OPTION', message, { messageKey, params, ...position(node) }));
   };
+  for (const promise of parallelPromises(program)) {
+    report(promise, 'parallel() reçoit ici une promesse : l’agent démarre avant la barrière et le run échoue. '
+      + 'Passe une fonction par branche : () => agent(…), ou items.map((x) => () => agent(…)).', 'builder.review.parallelPromises');
+  }
   for (const { call, options } of agentCalls(program)) {
     const isolation = property(options, 'isolation');
     if (project?.git === false && isolation !== undefined && literalText(isolation) === 'worktree') {
@@ -88,4 +92,26 @@ function reviewProposalLocalized(source: string, harnesses: readonly BuilderHarn
     }
   }
   return { script, issues };
+}
+
+/** Branches given to parallel() as calls instead of functions: the runtime refuses them at run time. */
+function parallelPromises(program: AnyNode): AnyNode[] {
+  const found: AnyNode[] = [];
+  walk(program, (node) => {
+    if (node.type !== 'CallExpression' || !isIdentifier(node['callee'] as AnyNode, 'parallel')) return;
+    const branches = (node['arguments'] as AnyNode[] | undefined)?.[0];
+    if (branches?.type === 'ArrayExpression') {
+      for (const element of (branches['elements'] as (AnyNode | null)[]) ?? []) {
+        if (element && (element.type === 'CallExpression' || element.type === 'AwaitExpression')) found.push(element);
+      }
+      return;
+    }
+    const callee = branches?.type === 'CallExpression' ? branches['callee'] as AnyNode : undefined;
+    const method = callee?.type === 'MemberExpression' && callee['computed'] !== true ? callee['property'] as AnyNode : undefined;
+    if (!method || !isIdentifier(method, 'map')) return;
+    const mapper = (branches!['arguments'] as AnyNode[] | undefined)?.[0];
+    const body = mapper && (mapper.type === 'ArrowFunctionExpression' || mapper.type === 'FunctionExpression') ? mapper['body'] as AnyNode : undefined;
+    if (body?.type === 'CallExpression') found.push(body);
+  });
+  return found;
 }

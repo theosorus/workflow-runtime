@@ -544,6 +544,7 @@ export const en: Record<MessageKey, string> = {
   'builder.size.small': 'Build a short workflow with a few calls and phases.',
   'builder.size.medium': 'Keep a moderate number of calls. Combine exploration, work and verification when needed.',
   'builder.size.large': 'Cover a broader scope with branches and checks. Bound concurrency and repetitions.',
+  'builder.review.parallelPromises': 'parallel() receives a promise here: the agent starts before the barrier and the run fails. Pass one function per branch: () => agent(…), or items.map((x) => () => agent(…)).',
   'builder.requestObject': 'The builder request must be a JSON object.',
   'builder.requestMessages': 'The conversation must contain a request.',
   'builder.message': 'Each message must contain a user or assistant role and non-empty text.',

@@ -542,6 +542,7 @@ export const fr = {
   'builder.size.small': 'Fais un workflow court avec quelques appels et peu de phases.',
   'builder.size.medium': 'Garde un nombre modéré d’appels. Combine exploration, travail et vérification si nécessaire.',
   'builder.size.large': 'Couvre un périmètre plus large avec des branches et des vérifications. Borne la concurrence et les répétitions.',
+  'builder.review.parallelPromises': 'parallel() reçoit ici une promesse : l’agent démarre avant la barrière et le run échoue. Passe une fonction par branche : () => agent(…), ou items.map((x) => () => agent(…)).',
   'builder.requestObject': 'La requête du builder doit être un objet JSON.',
   'builder.requestMessages': 'La conversation doit contenir une demande.',
   'builder.message': 'Chaque message doit contenir un rôle user ou assistant et un texte non vide.',
