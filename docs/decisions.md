@@ -130,6 +130,16 @@ Raison : un Builder réel a écrit `dw: { harness: "codex" }` pour « que des ha
 
 Raison : un workflow réel d’internationalisation (OpenCode, Mistral) a été arrêté au bout de 30 minutes alors que ses deux agents d’implémentation travaillaient encore. La limite globale coupait un run sain et ne protégeait pas mieux qu’une détection de silence contre un harnais bloqué. Claude Code ne limite pas la durée d’un run.
 
+## D23. Interface française et anglaise, descripteurs de diagnostic additifs
+
+2026-12-18. Le runtime expose `fr` et `en`, avec le français par défaut. Le CLI accepte `--lang` sur toutes les commandes et `DW_LANG`, selon la priorité flag > variable > fr. L’API expose `locale`. Une langue explicite invalide produit `INVALID_LANGUAGE` et le CLI sort avec le code 2. La résolution de `system` reste une responsabilité de l’app.
+
+Les messages destinés à l’utilisateur ont des catalogues typés fr/en à clés et placeholders identiques. Les erreurs, issues, notices, gaps, événements et journaux conservent leur `message` d’origine et ajoutent optionnellement `localizedMessage`, `messageKey`, `params`, `origin` et `locale`. Les codes existants ne changent pas. Le repli suit la langue demandée, le français, puis la clé stable et le texte original explicitement marqué comme non traduit. Les textes fournisseur, script et utilisateur ne sont pas pseudo-traduits.
+
+La langue est une donnée de présentation : elle n’entre dans aucun hash, planKey ou protocolVersion. La copie des erreurs dans la VM garde uniquement les champs canoniques. `DW_LANG` est retiré des environnements copiés pour les harnais sans modifier la variable du processus appelant. Le contrat public et les points d’intégration de l’app sont dans `docs/i18n.md` ; aucun code n’est importé entre les deux dépôts.
+
+Raison : permettre une bascule immédiate côté client sans casser les anciens clients, les scripts, les journaux ni le déterminisme D2/D11/D15.
+
 ## Reporté
 
 - R1. Decision model (savoir si un workflow est pertinent pour une tâche) : second temps.

@@ -22,6 +22,7 @@ import type {
   SessionStatus,
 } from '@opencode-ai/sdk/v2/client';
 import { errorInfo } from '../errors.js';
+import { harnessEnvironment } from '../i18n.js';
 
 export interface OpenCodeMessage {
   info: Message;
@@ -232,7 +233,7 @@ export async function connectOpenCode(options: ConnectOptions = {}): Promise<Ope
   if (options.config !== undefined) env['OPENCODE_CONFIG_CONTENT'] = JSON.stringify(options.config);
   const username = env['OPENCODE_SERVER_USERNAME'] || 'opencode';
 
-  const server = await startServer(options.command ?? 'opencode', env, options.startTimeoutMs ?? 20_000);
+  const server = await startServer(options.command ?? 'opencode', harnessEnvironment(env), options.startTimeoutMs ?? 20_000);
   // A host that exits without close() must not leave the server running.
   const killOnExit = () => {
     server.process.kill('SIGTERM');

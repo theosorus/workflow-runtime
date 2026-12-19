@@ -340,7 +340,13 @@ describe('resume (D15)', () => {
         expect(cached[0]).toMatchObject({ source: { generation: 0, callId: 'a0' }, originalPermissionGaps: reported });
         expect(cached[1]).not.toHaveProperty('originalPermissionGaps');
         const inspection = await inspectWorkflowRun({ runId, journalDir: dir });
-        expect(inspection.replayEntries.map(entry => entry.permissionGaps)).toEqual([reported, undefined]);
+        const gaps = inspection.replayEntries.map(entry => entry.permissionGaps);
+        expect(gaps).toHaveLength(2);
+        expect(gaps[0]).toMatchObject([expect.objectContaining({
+          ...reported[0], code: 'PERMISSION_GAP', origin: 'harness', locale: 'fr',
+          localizedMessage: 'Le harnais ne peut pas garantir toutes les permissions demandées.',
+        })]);
+        expect(gaps[1]).toBeUndefined();
       }
       const changed = await pass(dir, body.replace('read\'', 'changed\''), { resumeFrom: runId });
       expect(changed.executor.prompts).toEqual(['changed']);

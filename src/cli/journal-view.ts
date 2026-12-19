@@ -75,7 +75,7 @@ export function renderInspection(snapshot: RunInspection, paint: Paint, locale: 
     const status = t(statusKey, {}, locale);
     const executor = call.requestedExecutor === undefined ? call.executor : `${call.executor} (${call.requestedExecutor})`;
     const info = [executor, call.slot, `#${call.generation}`, status];
-    if (call.usage) info.push(t('history.outputTokens', { count: call.usage.output }, locale));
+    if (call.usage) info.push(plural(call.usage.output, 'history.outputTokens', {}, locale));
     lines.push(`  ${paint(icon, tone)}  ${clip(oneLine(call.label), 80)}  ${paint(info.map(oneLine).join('  ·  '), 'subtle')}`);
     if (call.canWrite && call.status === 'unfinished') lines.push(`     ${t('history.possibleWrite', {}, locale)}`);
     if (call.harnessSession) lines.push(`     ${t('history.session', {}, locale)}   ${oneLine(call.harnessSession)}`);

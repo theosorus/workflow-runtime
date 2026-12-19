@@ -1,5 +1,5 @@
 import { stripVTControlCharacters } from 'node:util';
-import { currentLocale, t, type Language } from '../i18n.js';
+import { currentLocale, localeTag, t, type Language } from '../i18n.js';
 
 const tones = {
   accent: 36,
@@ -64,7 +64,8 @@ export function count(value: number, locale: Language = currentLocale()): string
 }
 
 export function quantity(value: number, singular: string, plural = singular + 's', locale: Language = currentLocale()): string {
-  return `${count(value, locale)} ${value > 1 ? plural : singular}`;
+  const category = new Intl.PluralRules(localeTag(locale)).select(value);
+  return `${count(value, locale)} ${category === 'one' ? singular : plural}`;
 }
 
 export function cost(value: number, locale: Language = currentLocale()): string {

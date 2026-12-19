@@ -28,7 +28,7 @@ export const PUBLIC_ERROR_CODES = [
   'INVALID_RUN_OPTIONS', 'SCRIPT_ERROR', 'OUTPUT_NOT_SERIALIZABLE', 'RUN_TIMEOUT',
   'STOP_UNCONFIRMED', 'ABORTED', 'OUTPUT_SCHEMA_REJECTED', 'USAGE_LIMIT', 'AUTH',
   'BILLING', 'MODEL', 'PROVIDER', 'CONTEXT', 'CONTENT_FILTER', 'OUTPUT_LENGTH',
-  'MAX_TURNS', 'HARNESS', 'AGENT_ERROR', 'AGENT_STALLED', 'INVALID_ARGS', 'INVALID_LANGUAGE',
+  'MAX_TURNS', 'HARNESS', 'AGENT_ERROR', 'INVALID_ARGS', 'INVALID_LANGUAGE',
   'PARTIAL_FAILURE', 'EVENT_OUTPUT_FAILED', 'EXECUTOR_PROTOCOL', 'EXECUTOR_EXCEPTION',
   'APPROVAL_DENIED', 'APPROVAL_REPLY_FAILED', 'API_RETRY', 'EFFORT_IGNORED',
   'USAGE_INCOMPLETE', 'USAGE_LIMIT_WARNING', 'PERMISSION_GAP', 'EEXIST', 'ENOENT',
@@ -55,7 +55,8 @@ export function isMessageOrigin(value: unknown): value is MessageOrigin {
 
 export function isMessageParams(value: unknown): value is MessageParams {
   if (value === null || typeof value !== 'object' || Array.isArray(value)) return false;
-  return Object.values(value).every((entry) => entry === null || ['string', 'number', 'boolean'].includes(typeof entry));
+  return Object.values(value).every((entry) => entry === null || ['string', 'boolean'].includes(typeof entry)
+    || (typeof entry === 'number' && Number.isFinite(entry)));
 }
 
 export function catalogFor(locale: Language): Readonly<Record<string, string>> {
@@ -86,6 +87,12 @@ export function localeTag(locale: Language): string {
   return locale === 'fr' ? 'fr-FR' : 'en-US';
 }
 
+export function harnessEnvironment<T extends Record<string, string | undefined>>(environment: T): T {
+  const copy: Record<string, string | undefined> = { ...environment };
+  delete copy['DW_LANG'];
+  return copy as T;
+}
+
 export function localizeDescriptor<T extends LocalizedDescriptor>(
   value: T,
   locale: Language = currentLocale(),
@@ -95,7 +102,7 @@ export function localizeDescriptor<T extends LocalizedDescriptor>(
   return {
     ...value,
     localizedMessage: localized.text,
-    ...(localized.key === undefined ? (value.messageKey === undefined ? {} : { messageKey: value.messageKey }) : { messageKey: localized.key }),
+    ...(value.messageKey === undefined ? {} : { messageKey: value.messageKey }),
     ...(value.params === undefined ? {} : { params: { ...value.params } }),
     origin,
     locale: localized.locale,
@@ -161,7 +168,10 @@ function interpolate(template: string, locale: Language, params: MessageParams, 
   return template.replace(/\{([A-Za-z0-9_.-]+)\}/g, (placeholder, name: string) => {
     if (!Object.hasOwn(params, name)) throw new Error(`Missing parameter ${name} for message ${key}`);
     const value = params[name];
-    if (typeof value === 'number') return new Intl.NumberFormat(localeTag(locale)).format(value);
+    if (typeof value === 'number') {
+      if (!Number.isFinite(value)) throw new Error(`Invalid parameter ${name} for message ${key}`);
+      return new Intl.NumberFormat(localeTag(locale)).format(value);
+    }
     return value === null ? 'null' : String(value);
   });
 }

@@ -1,4 +1,5 @@
 import { WorkflowError, errorInfo } from '../errors.js';
+import { harnessEnvironment } from '../i18n.js';
 import { CodexAppServer, CodexRpcError, rpcObject, waitForCodex, type RpcObject } from './codex-api.js';
 import { codexProfile } from './codex-profile.js';
 import { permissionGaps } from './permissions.js';
@@ -70,7 +71,7 @@ export class CodexExecutor implements Executor {
       const launch = (servers: typeof managed, disabled?: readonly string[]) => {
         const profile = codexProfile(this.options.provider, servers, this.options.builder === true, disabled);
         return new CodexAppServer(
-          this.options.executable ?? 'codex', request.cwd, { ...process.env, ...this.options.env, ...profile.env },
+          this.options.executable ?? 'codex', request.cwd, harnessEnvironment({ ...process.env, ...this.options.env, ...profile.env }),
           disableDelegation, (method, params) => turn.receive(method, params), profile.overrides,
         );
       };
@@ -141,7 +142,7 @@ export class CodexExecutor implements Executor {
         }
       }
       if (typeof request.effort === 'number') {
-        ctx.onActivity({ kind: 'notice', level: 'info', message: 'Codex uses its default reasoning effort when the workflow supplies an integer.' });
+        ctx.onActivity({ kind: 'notice', level: 'info', code: 'EFFORT_IGNORED', message: 'Codex uses its default reasoning effort when the workflow supplies an integer.' });
       }
       startup.throwIfAborted();
       submitted = true;

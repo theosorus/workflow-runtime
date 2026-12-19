@@ -3,7 +3,7 @@ import { readFile, realpath } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { serialize } from 'node:v8';
 import { WorkflowError, errorInfo, resolveLanguage, type ScriptIssue } from './errors.js';
-import { currentLocale, localizeDescriptor, withLocale, type Language } from './i18n.js';
+import { DEFAULT_LANGUAGE, currentLocale, localizeDescriptor, withLocale, type Language } from './i18n.js';
 import type { RunEventListener, RunStatus } from './events/types.js';
 import { createAuthorizer, validatePermissionsConfig, type PermissionsConfig } from './executor/authorization.js';
 import { FakeExecutor } from './executor/fake.js';
@@ -143,7 +143,7 @@ export class RunFailedError extends WorkflowError {
     this.usage = { ...run.usage };
     this.logs = [...run.logs];
     this.agents = run.agents.map((agent) => ({ ...agent }));
-    this.issues = [...run.issues];
+    this.issues = localizeIssues(run.issues, run.locale);
     this.racyScopes = [...run.racyScopes];
     const stack = (cause as { scriptStack?: unknown } | null)?.scriptStack;
     this.scriptStack = typeof stack === 'string' ? stack : undefined;
@@ -158,8 +158,7 @@ export class RunFailedError extends WorkflowError {
  * run started and failed or was aborted.
  */
 export async function runWorkflow(options: RunWorkflowOptions): Promise<RunResult> {
-  const locale = options.locale === undefined ? currentLocale() : resolveLanguage(options.locale);
-  delete process.env.DW_LANG;
+  const locale = options.locale === undefined ? DEFAULT_LANGUAGE : resolveLanguage(options.locale);
   return withLocale(locale, () => runWorkflowLocalized(options, locale));
 }
 
@@ -261,7 +260,7 @@ async function runWorkflowLocalized(options: RunWorkflowOptions, locale: Languag
     usage: { ...run.usage },
     agentCount: run.agentCount,
     durationMs: Date.now() - startedAt,
-    ...(outcome.status === 'completed' ? {} : { error: localizeDescriptor(errorInfo(outcome.cause), locale) }),
+    ...(outcome.status === 'completed' ? {} : { error: localizeDescriptor({ ...errorInfo(outcome.cause), code: errorInfo(outcome.cause).code ?? 'SCRIPT_ERROR' }, locale) }),
   });
   if (outcome.status !== 'completed') throw new RunFailedError(run, outcome.status, outcome.cause);
   return {
@@ -272,7 +271,7 @@ async function runWorkflowLocalized(options: RunWorkflowOptions, locale: Languag
     usage: { ...run.usage },
     logs: [...run.logs],
     agents: [...run.agents],
-    issues: [...run.issues],
+    issues: localizeIssues(run.issues, locale),
     racyScopes: [...run.racyScopes],
     ...(journal === undefined ? {} : { journal }),
   };
@@ -280,12 +279,19 @@ async function runWorkflowLocalized(options: RunWorkflowOptions, locale: Languag
 
 const MAX_FAILURE_TEXT = 4000;
 
+function localizeIssues(issues: readonly RunIssue[], locale: Language): RunIssue[] {
+  return issues.map((issue) => ({
+    ...issue,
+    error: localizeDescriptor(issue.error, locale, issue.error.origin ?? 'script'),
+  }));
+}
+
 /** What the journal keeps of a failure: enough for a history to explain the run without its events. */
 function describeCause(cause: unknown): JournalFailure {
   const info = cause instanceof ScriptRuntimeError ? cause.issue : errorInfo(cause);
   const line = cause instanceof ScriptRuntimeError ? cause.issue.line : undefined;
   const localized = localizeDescriptor({
-    ...(info.code === undefined ? {} : { code: info.code }),
+    ...(info.code === undefined ? { code: 'SCRIPT_ERROR' } : { code: info.code }),
     message: info.message,
     ...(info.localizedMessage === undefined ? {} : { localizedMessage: info.localizedMessage }),
     ...(info.messageKey === undefined ? {} : { messageKey: info.messageKey }),

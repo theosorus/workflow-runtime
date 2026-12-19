@@ -1,6 +1,6 @@
 import { cpus } from 'node:os';
 import { AgentCapError, BudgetExceededError, WorkflowError, type ErrorInfo } from '../errors.js';
-import type { Language } from '../i18n.js';
+import type { Language, MessageOrigin } from '../i18n.js';
 import { RunEventEmitter } from '../events/emitter.js';
 import type { HarnessInfo, WorktreeOutcome } from '../events/types.js';
 import type { Authorizer, PermissionsConfig } from '../executor/authorization.js';
@@ -228,8 +228,8 @@ export class RunContext {
     });
   }
 
-  noteUnconfirmedStop(message: string, canWrite: boolean): void {
-    this.unconfirmedStop ??= new WorkflowError('STOP_UNCONFIRMED', message);
+  noteUnconfirmedStop(message: string, canWrite: boolean, origin: MessageOrigin = 'runtime'): void {
+    this.unconfirmedStop ??= new WorkflowError('STOP_UNCONFIRMED', message, { origin });
     this.unconfirmedEffects ||= canWrite;
     if (!this.stopped) this.fail(this.unconfirmedStop);
   }

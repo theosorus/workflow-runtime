@@ -81,7 +81,7 @@ export function planCall(executor: Executor, input: CallPlanInput): CallPlan {
     plan = executor.plan(input);
   } catch (error) {
     if (error instanceof WorkflowError) throw error;
-    throw new WorkflowError('CAPABILITY', `executor "${executor.id}" refused the call: ${errorInfo(error).message}`);
+    throw new WorkflowError('CAPABILITY', `executor "${executor.id}" refused the call: ${errorInfo(error).message}`, { origin: 'harness' });
   }
   const gaps = Array.isArray(plan?.gaps) ? plan.gaps.filter(isGap).map((gap) => localizeGap(gap)) : [];
   return { gaps, readOnly: input.permissions.mode === 'read-only' && plan?.readOnly === true };

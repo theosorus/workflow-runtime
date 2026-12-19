@@ -64,10 +64,12 @@ export function createSimulatedBuilder(request: BuilderRequest, locale: Language
 
 function routedExample(task: string, harnesses: { id: string; title: string }[], readOnly: boolean, locale: Language) {
   const access = readOnly ? ', permissions: { mode: "read-only" }' : '';
+  const requestName = t('builder.sim.requestVariable', {}, locale);
+  const resultName = t('builder.sim.resultVariable', {}, locale);
   const steps = harnesses.map(({ id, title }, index) => {
-    const prompt = index === 0 ? 'demande' : `${JSON.stringify(t('builder.sim.reviewPrompt', {}, locale) + ' : ')} + resultat + "\\n\\nDemande : " + demande`;
+    const prompt = index === 0 ? requestName : `${JSON.stringify(t('builder.sim.reviewContinuation', {}, locale))} + ${resultName} + "\\n\\n${t('builder.sim.requestLabel', {}, locale)}" + ${requestName}`;
     const label = index === 0 ? t('builder.sim.label', {}, locale) : t('builder.sim.reviewLabel', {}, locale);
-    return `${index === 0 ? 'let resultat' : 'resultat'} = await agent(${prompt}, {\n`
+    return `${index === 0 ? 'let ' : ''}${resultName} = await agent(${prompt}, {\n`
       + `  label: ${JSON.stringify(`${label} · ${title}`)},\n`
       + `  dw: { executor: "${id}"${access} },\n});`;
   });
@@ -78,7 +80,7 @@ function routedExample(task: string, harnesses: { id: string; title: string }[],
       readOnly: readOnly ? t('builder.sim.routedReadOnly', {}, locale) : '',
     }, locale),
     script: `export const meta = { name: ${JSON.stringify(t('builder.sim.metaName', {}, locale))}, description: ${JSON.stringify(t('builder.sim.metaDescription', {}, locale))} };\n`
-      + `const demande = ${task};\n${steps.join('\n')}\nreturn resultat;\n`,
+      + `const ${requestName} = ${task};\n${steps.join('\n')}\nreturn ${resultName};\n`,
     questions: [],
   };
 }

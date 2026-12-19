@@ -138,7 +138,7 @@ async function summarize(root: string, entry: HistoryIdentity): Promise<Workflow
       status: latest?.unconfirmed ? 'unconfirmed' : latest?.status ?? 'incomplete',
       ...(latest === undefined ? {} : { generation: latest.generation, workflow: latest.workflow }),
       ...(latest?.simulated === undefined ? {} : { simulated: latest.simulated }),
-      ...(latest?.failure === undefined ? {} : { failure: localizeDescriptor(latest.failure) }),
+      ...(latest?.failure === undefined ? {} : { failure: latest.failure }),
       ...(latest?.durationMs === undefined ? {} : { durationMs: latest.durationMs }),
       usage,
       executors: [...executors],

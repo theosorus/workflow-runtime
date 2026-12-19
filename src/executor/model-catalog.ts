@@ -2,7 +2,7 @@ import { execFile } from 'node:child_process';
 import { addAbortListener } from 'node:events';
 import { promisify } from 'node:util';
 import { errorInfo, resolveLanguage, WorkflowError } from '../errors.js';
-import { currentLocale, withLocale, type Language } from '../i18n.js';
+import { currentLocale, harnessEnvironment, withLocale, type Language } from '../i18n.js';
 import { CodexAppServer, rpcObject, waitForCodex } from './codex-api.js';
 import { codexProfile } from './codex-profile.js';
 import { initializeCodex } from './codex.js';
@@ -31,7 +31,6 @@ export async function discoverModels(
   locale: Language = currentLocale(),
 ): Promise<CatalogModel[]> {
   const resolved = locale === undefined ? currentLocale() : resolveLanguage(locale);
-  delete process.env.DW_LANG;
   return withLocale(resolved, () => discoverModelsLocalized(executor, configuration, signal));
 }
 
@@ -97,6 +96,7 @@ async function claudeModels(signal: AbortSignal): Promise<CatalogModel[]> {
     const handle = query({
       prompt: noPrompt(),
       options: { abortController, settingSources: ['user'], strictMcpConfig: true, mcpServers: {},
+        ...(process.env.DW_LANG === undefined ? {} : { env: harnessEnvironment({ ...process.env }) }),
         persistSession: false, tools: [], settings: { disableAllHooks: true } },
     });
     try {
@@ -123,7 +123,7 @@ async function claudeModels(signal: AbortSignal): Promise<CatalogModel[]> {
 
 async function codexModels(provider: ProfileProvider | undefined, signal: AbortSignal): Promise<CatalogModel[]> {
   const profile = codexProfile(provider, undefined, true);
-  const server = new CodexAppServer('codex', process.cwd(), { ...process.env, ...profile.env }, false, () => {}, profile.overrides);
+  const server = new CodexAppServer('codex', process.cwd(), harnessEnvironment({ ...process.env, ...profile.env }), false, () => {}, profile.overrides);
   try {
     await initializeCodex(server, signal);
     const models: CatalogModel[] = [];
@@ -153,7 +153,7 @@ async function codexModels(provider: ProfileProvider | undefined, signal: AbortS
 
 async function openCodeModels(provider: ProfileProvider | undefined, signal: AbortSignal): Promise<CatalogModel[]> {
   const profile = openCodeProfile(provider, undefined, false);
-  const env = { ...process.env, ...profile.env };
+  const env = harnessEnvironment({ ...process.env, ...profile.env });
   if (profile.config !== undefined) env['OPENCODE_CONFIG_CONTENT'] = JSON.stringify(profile.config);
   const { stdout } = await execFileAsync('opencode', ['models', '--verbose'],
     { env, encoding: 'utf8', signal, killSignal: 'SIGKILL', maxBuffer: 16 * 1024 * 1024 });

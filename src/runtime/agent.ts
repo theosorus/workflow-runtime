@@ -1,6 +1,7 @@
 import { WorkflowError, errorInfo, type ErrorInfo } from '../errors.js';
+import { currentLocale, localizeDescriptor, t, type MessageOrigin } from '../i18n.js';
 import type { AgentCallRef, HarnessInfo, WorktreeOutcome } from '../events/types.js';
-import { planCall } from '../executor/permissions.js';
+import { localizeGap, planCall } from '../executor/permissions.js';
 import { applyProfile, type PreparedAgentProfile } from '../executor/profile.js';
 import {
   addUsage,
@@ -56,6 +57,9 @@ type LiveResult =
   | { status: 'skipped' }
   | { status: 'error'; error: ErrorInfo; thrown: boolean; retryable?: boolean; resetsAt?: number };
 
+type AgentFailure = ErrorInfo & { retryable?: boolean; resetsAt?: number };
+type AttemptResult = Omit<AgentResult, 'error'> & { error?: AgentFailure };
+
 interface Progress {
   attempts: number;
   permissionGaps?: CallPlan['gaps'];
@@ -81,26 +85,30 @@ export async function runAgent(
   node?: string,
 ): Promise<unknown> {
   if (typeof prompt !== 'string') {
-    throw new WorkflowError('INVALID_ARGUMENT', 'agent() expects a prompt string as its first argument', { kind: 'TypeError' });
+    throw new WorkflowError('INVALID_ARGUMENT', 'agent() expects a prompt string as its first argument', { kind: 'TypeError', messageKey: 'runtime.agent.prompt' });
   }
   const options = parseAgentOptions(toHost(rawOptions));
 
   const declaredExecutor = options.dw.executor;
   const executorId = run.simulated ? run.defaultExecutor : declaredExecutor ?? run.defaultExecutor;
   if (executorId === undefined) {
-    throw new WorkflowError('NO_EXECUTOR', 'no executor for this agent: set agent({ dw: { executor } }) or the run defaultExecutor');
+    throw new WorkflowError('NO_EXECUTOR', 'no executor for this agent: set agent({ dw: { executor } }) or the run defaultExecutor', { messageKey: 'runtime.agent.noExecutor' });
   }
   const executor = run.executors.get(executorId);
   if (!executor) {
     const known = run.executors.ids().join(', ') || 'none';
-    throw new WorkflowError('UNKNOWN_EXECUTOR', `unknown executor "${executorId}" (registered: ${known})`);
+    throw new WorkflowError('UNKNOWN_EXECUTOR', `unknown executor "${executorId}" (registered: ${known})`, {
+      messageKey: 'runtime.agent.unknownExecutor', params: { executor: executorId, known },
+    });
   }
   const model = run.authorizer.authorize(executorId, options.model);
   const allowedModels = run.authorizer.allowedModels(executorId);
   const requestedExecutor = run.simulated && declaredExecutor !== undefined && declaredExecutor !== executorId
     ? { requestedExecutor: declaredExecutor } : {};
   if (options.agentType !== undefined && !executor.capabilities.agentType) {
-    throw new WorkflowError('CAPABILITY', `executor "${executorId}" cannot run agentType "${options.agentType}"`);
+    throw new WorkflowError('CAPABILITY', `executor "${executorId}" cannot run agentType "${options.agentType}"`, {
+      messageKey: 'runtime.agent.agentType', params: { executor: executorId, agentType: options.agentType },
+    });
   }
   const schema = options.schema === undefined ? undefined : compileSchema(options.schema);
   // The executor translates the permissions (D6) and may refuse the call.
@@ -121,7 +129,11 @@ export async function runAgent(
     ...(profile.mcpServers === undefined ? {} : { mcpServers: profile.mcpServers }),
   });
   if (profile.mcpRemoved) {
-    plan.gaps.push({ kind: 'mcp', message: 'Les serveurs MCP du profil sont désactivés pour cet appel en lecture seule.' });
+    plan.gaps.push(localizeGap({
+      kind: 'mcp',
+      message: 'Les serveurs MCP du profil sont désactivés pour cet appel en lecture seule.',
+      messageKey: 'permission.mcp',
+    }, currentLocale(), 'runtime'));
   }
   const writer = !plan.readOnly;
 
@@ -300,7 +312,7 @@ async function executeLiveBusy(call: PreparedCall): Promise<unknown> {
       value: null,
       usage,
       attempts: progress.attempts,
-      error: { message: result.error.message, ...(result.error.code === undefined ? {} : { code: result.error.code }) },
+      error: result.error,
       ...interrupted,
     };
     noteFreshResult(call, null);
@@ -334,6 +346,10 @@ async function executeLiveBusy(call: PreparedCall): Promise<unknown> {
     throw new WorkflowError((result.error.code ?? 'SCRIPT_ERROR') as WorkflowError['code'], result.error.message, {
       name: result.error.name,
       kind: result.error.kind,
+      ...(result.error.messageKey === undefined ? {} : { messageKey: result.error.messageKey }),
+      ...(result.error.params === undefined ? {} : { params: result.error.params }),
+      ...(result.error.origin === undefined ? {} : { origin: result.error.origin }),
+      ...(result.error.locale === undefined ? {} : { locale: result.error.locale }),
     });
   }
   return null;
@@ -358,18 +374,15 @@ async function runInSlot(call: PreparedCall, usage: Usage, progress: Progress): 
     const cwd = worktree?.cwd ?? run.cwd;
     const permissions = call.profile.permissions;
     for (const gap of call.plan.gaps) {
-      (progress.permissionGaps ??= []).push({
-        kind: gap.kind,
-        message: gap.message,
-        ...(gap.tools === undefined ? {} : { tools: [...gap.tools] }),
-      });
+      const localized = localizeGap(gap);
+      const { kind, ...descriptor } = localized;
+      (progress.permissionGaps ??= []).push(localized);
       run.events.emit({
         type: 'permission.gap',
         call: call.ref,
-        gap: gap.kind,
+        gap: kind,
         requested: permissions,
-        message: gap.message,
-        ...(gap.tools === undefined ? {} : { tools: [...gap.tools] }),
+        ...descriptor,
       });
     }
     if (run.journal.start) {
@@ -400,7 +413,8 @@ async function runInSlot(call: PreparedCall, usage: Usage, progress: Progress): 
     safeToRelease = result.status !== 'error' || result.error.code !== 'STOP_UNCONFIRMED';
     return result;
   } catch (error) {
-    return { status: 'error', error: errorInfo(error), thrown: true };
+    const info = errorInfo(error);
+    return { status: 'error', error: localizedError({ ...info, code: info.code ?? 'SCRIPT_ERROR' }, info.origin ?? 'runtime'), thrown: true };
   } finally {
     if (worktree) {
       const { kept } = safeToRelease ? await run.worktrees.release(worktree) : { kept: true };
@@ -441,7 +455,13 @@ async function attemptLoop(call: PreparedCall, cwd: string, usage: Usage, progre
       ...(options.agentType === undefined ? {} : { agentType: options.agentType }),
       ...(call.ref.phase === undefined ? {} : { phase: call.ref.phase }),
     };
-    const { result, stalledAfter } = await runAttempt(call, request, attempt, usage);
+    const attempted = await runAttempt(call, request, attempt, usage);
+    const { error: attemptedError, ...resultBase } = attempted.result;
+    const result: AttemptResult = {
+      ...resultBase,
+      ...(attemptedError === undefined ? {} : { error: localizedError(attemptedError, 'harness') }),
+    };
+    const { stalledAfter } = attempted;
     if (result.model !== undefined || result.session !== undefined || result.observedModels !== undefined) {
       progress.harness = {
         ...(result.model === undefined ? {} : { model: result.model }),
@@ -454,8 +474,11 @@ async function attemptLoop(call: PreparedCall, cwd: string, usage: Usage, progre
     const code = result.error?.code;
     if (result.status === 'error' && code === 'STOP_UNCONFIRMED') {
       const message = result.error?.message ?? 'the harness did not confirm the agent stopped';
-      run.noteUnconfirmedStop(message, call.canWrite);
-      return { status: 'error', thrown: true, error: { name: 'AgentError', message, code, kind: 'Error' } };
+      run.noteUnconfirmedStop(message, call.canWrite, 'harness');
+      return {
+        status: 'error', thrown: true,
+        error: localizedError({ ...result.error, name: result.error?.name ?? 'AgentError', message, code, kind: 'Error' }, 'harness', 'STOP_UNCONFIRMED'),
+      };
     }
     if (result.status === 'error' && stalledAfter !== undefined && !run.signal.aborted) {
       // As in Claude Code: the attempt starts over from the same prompt, at
@@ -463,7 +486,13 @@ async function attemptLoop(call: PreparedCall, cwd: string, usage: Usage, progre
       stalls++;
       if (stalls > MAX_STALL_RESTARTS) {
         const message = `agent stalled on all ${MAX_STALL_RESTARTS + 1} attempts`;
-        return { status: 'error', thrown: true, error: { name: 'AgentError', message, code: STALLED_ERROR_CODE, kind: 'Error' } };
+        return {
+          status: 'error', thrown: true,
+          error: localizedError({
+            name: 'AgentError', message, code: STALLED_ERROR_CODE, kind: 'Error',
+            messageKey: 'runtime.agent.stalled', params: { attempts: MAX_STALL_RESTARTS + 1 },
+          }, 'runtime'),
+        };
       }
       if (!run.stopped) {
         run.events.emit({
@@ -473,8 +502,12 @@ async function attemptLoop(call: PreparedCall, cwd: string, usage: Usage, progre
           activity: {
             kind: 'notice',
             level: 'warning',
-            code: STALLED_ERROR_CODE,
-            message: `no output for ${describeDelay(stalledAfter)}: restarting from the same prompt (restart ${stalls} of ${MAX_STALL_RESTARTS})`,
+            ...localizeDescriptor({
+              code: STALLED_ERROR_CODE,
+              message: `no output for ${describeDelay(stalledAfter)}: restarting from the same prompt (restart ${stalls} of ${MAX_STALL_RESTARTS})`,
+              messageKey: 'runtime.agent.stallNotice',
+              params: { ms: stalledAfter, restart: stalls, max: MAX_STALL_RESTARTS },
+            }, currentLocale(), 'runtime'),
           },
         });
       }
@@ -493,14 +526,26 @@ async function attemptLoop(call: PreparedCall, cwd: string, usage: Usage, progre
       return {
         status: 'error',
         thrown: true,
-        error: { name: 'Error', message: result.error?.message ?? code, code, kind: 'Error' },
+        error: localizedError({
+          ...result.error,
+          name: result.error?.name ?? 'Error',
+          message: result.error?.message ?? code,
+          code,
+          kind: 'Error',
+        }, 'harness', code),
       };
     }
     if (result.status === 'error') {
       return {
         status: 'error',
         thrown: false,
-        error: { name: 'AgentError', message: result.error?.message ?? 'the agent failed', code: code ?? 'AGENT_ERROR', kind: 'Error' },
+        error: localizedError({
+          ...result.error,
+          name: result.error?.name ?? 'AgentError',
+          message: result.error?.message ?? 'the agent failed',
+          code: code ?? 'AGENT_ERROR',
+          kind: 'Error',
+        }, 'harness', 'AGENT_ERROR'),
         ...(typeof result.error?.retryable === 'boolean' ? { retryable: result.error.retryable } : {}),
         ...(typeof result.error?.resetsAt === 'number' && Number.isFinite(result.error.resetsAt) ? { resetsAt: result.error.resetsAt } : {}),
       };
@@ -514,7 +559,12 @@ async function attemptLoop(call: PreparedCall, cwd: string, usage: Usage, progre
       return {
         status: 'error',
         thrown: true,
-        error: { name: 'WorkflowError', message: `executor "${executor.id}" reported an unapproved model "${unexpected}"`, code: 'NOT_AUTHORIZED', kind: 'Error' },
+        error: localizedError({
+          name: 'WorkflowError',
+          message: `executor "${executor.id}" reported an unapproved model "${unexpected}"`,
+          code: 'NOT_AUTHORIZED', kind: 'Error',
+          messageKey: 'runtime.agent.unapprovedModel', params: { executor: executor.id, model: unexpected },
+        }, 'runtime'),
       };
     }
     if (!schema) return { status: 'ok', value: result.text ?? '' };
@@ -543,7 +593,7 @@ async function attemptLoop(call: PreparedCall, cwd: string, usage: Usage, progre
       return structuredFailure(`agent({schema}): structured output retry cap (${MAX_STRUCTURED_OUTPUT_FAILURES}) exceeded, last error: ${problem}`);
     }
     if (run.signal.aborted) {
-      return { status: 'error', thrown: false, error: { name: 'AgentError', message: 'aborted', code: 'ABORTED', kind: 'Error' } };
+      return { status: 'error', thrown: false, error: localizedError({ name: 'AgentError', message: 'aborted', code: 'ABORTED', kind: 'Error', messageKey: 'runtime.agent.aborted' }, 'runtime') };
     }
     prompt = structuredRetryPrompt(firstPrompt, problem, result.text);
   }
@@ -564,7 +614,9 @@ async function runAttempt(
   const { run, executor } = call;
   const stallMs = call.options.stallMs ?? run.stallMs;
   const stall = new AbortController();
-  const watch = new StallWatch(stallMs, () => stall.abort(new WorkflowError(STALLED_ERROR_CODE, `no output for ${stallMs} ms`)));
+  const watch = new StallWatch(stallMs, () => stall.abort(new WorkflowError(STALLED_ERROR_CODE, `no output for ${stallMs} ms`, {
+    messageKey: 'runtime.agent.stallWatch', params: { ms: stallMs },
+  })));
   let open = true;
   let reported = emptyUsage();
   const apply = (delta: Usage) => {
@@ -711,8 +763,15 @@ function sanitizeActivity(activity: AgentActivity): AgentActivity | undefined {
       return {
         kind: 'notice',
         level: activity.level === 'warning' ? 'warning' : 'info',
-        message: clip(String(activity.message)),
-        ...(typeof activity.code === 'string' ? { code: activity.code } : {}),
+        ...localizeDescriptor({
+          message: clip(String(activity.message)),
+          ...(activity.code === undefined ? {} : { code: activity.code }),
+          ...(activity.localizedMessage === undefined ? {} : { localizedMessage: activity.localizedMessage }),
+          ...(activity.messageKey === undefined ? {} : { messageKey: activity.messageKey }),
+          ...(activity.params === undefined ? {} : { params: activity.params }),
+          ...(activity.origin === undefined ? {} : { origin: activity.origin }),
+          ...(activity.locale === undefined ? {} : { locale: activity.locale }),
+        }, currentLocale(), activity.origin ?? 'harness'),
       };
     default:
       return undefined;
@@ -720,7 +779,7 @@ function sanitizeActivity(activity: AgentActivity): AgentActivity | undefined {
 }
 
 function clip(text: string): string {
-  return text.length <= MAX_ACTIVITY_TEXT ? text : `${text.slice(0, MAX_ACTIVITY_TEXT)}... [${text.length - MAX_ACTIVITY_TEXT} more characters]`;
+  return text.length <= MAX_ACTIVITY_TEXT ? text : `${text.slice(0, MAX_ACTIVITY_TEXT)}${t('activity.truncated', { count: text.length - MAX_ACTIVITY_TEXT })}`;
 }
 
 /** Tool inputs can hold whole files: past the limit, a cut JSON preview replaces them. */
@@ -729,7 +788,7 @@ function clipValue(value: unknown): unknown {
   try {
     json = JSON.stringify(value);
   } catch {
-    return '[unserializable input]';
+    return t('activity.unserializable');
   }
   if (json === undefined) return undefined;
   if (json.length <= MAX_ACTIVITY_TEXT) return JSON.parse(json) as unknown;
@@ -737,7 +796,7 @@ function clipValue(value: unknown): unknown {
 }
 
 function abortedResult(): Extract<LiveResult, { status: 'error' }> {
-  return { status: 'error', thrown: false, error: { name: 'AgentError', message: 'aborted', code: 'ABORTED', kind: 'Error' } };
+  return { status: 'error', thrown: false, error: localizedError({ name: 'AgentError', message: 'aborted', code: 'ABORTED', kind: 'Error', messageKey: 'runtime.agent.aborted' }, 'runtime') };
 }
 
 /**
@@ -750,13 +809,31 @@ function noteFreshResult(call: PreparedCall, value: unknown): void {
   call.scope.markFresh();
 }
 
+function localizedError(
+  info: Partial<AgentFailure> & { message: string },
+  origin: MessageOrigin,
+  fallbackCode?: string,
+): AgentFailure {
+  const base = errorInfo({
+    ...info,
+    name: info.name ?? (origin === 'harness' ? 'AgentError' : 'Error'),
+    ...(info.code === undefined && fallbackCode === undefined ? {} : { code: info.code ?? fallbackCode }),
+  });
+  const localized = localizeDescriptor({ ...base, kind: info.kind ?? base.kind }, currentLocale(), info.origin ?? origin);
+  return {
+    ...localized,
+    ...(info.retryable === undefined ? {} : { retryable: info.retryable }),
+    ...(info.resetsAt === undefined ? {} : { resetsAt: info.resetsAt }),
+  };
+}
+
 function journalFailure(error: unknown, context: string): WorkflowError {
   if (error instanceof WorkflowError && error.code.startsWith('JOURNAL_')) return error;
   return new WorkflowError('JOURNAL_IO', `${context}: ${errorInfo(error).message}`, { cause: error });
 }
 
 function structuredFailure(message: string): LiveResult {
-  return { status: 'error', thrown: true, error: { name: 'Error', message, code: 'STRUCTURED_OUTPUT', kind: 'Error' } };
+  return { status: 'error', thrown: true, error: localizedError({ name: 'Error', message, code: 'STRUCTURED_OUTPUT', kind: 'Error' }, 'runtime') };
 }
 
 const STATUSES = new Set(['ok', 'skipped', 'error']);
@@ -775,10 +852,18 @@ async function callExecutor(executor: Executor, request: AgentRequest, ctx: Exec
   try {
     const result = await executor.run(request, ctx);
     if (result === null || typeof result !== 'object' || !STATUSES.has(result.status)) {
-      return { status: 'error', error: { message: `executor "${executor.id}" returned an invalid result`, code: 'EXECUTOR_PROTOCOL' } };
+      return {
+        status: 'error',
+        error: localizedError({
+          name: 'AgentError', message: `executor "${executor.id}" returned an invalid result`, code: 'EXECUTOR_PROTOCOL', kind: 'Error',
+        }, 'harness'),
+      };
     }
     return result;
   } catch (error) {
-    return { status: 'error', error: { message: errorInfo(error).message, code: 'EXECUTOR_EXCEPTION' } };
+    return {
+      status: 'error',
+      error: localizedError({ name: 'AgentError', message: errorInfo(error).message, code: 'EXECUTOR_EXCEPTION', kind: 'Error' }, 'harness'),
+    };
   }
 }

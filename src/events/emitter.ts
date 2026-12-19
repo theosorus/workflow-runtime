@@ -1,5 +1,4 @@
 import { randomUUID } from 'node:crypto';
-import { currentLocale } from '../i18n.js';
 import type { RunEvent, RunEventBody, RunEventListener, RunEventOf, RunEventType } from './types.js';
 
 /**
@@ -36,7 +35,7 @@ export class RunEventEmitter {
     if (body.type === 'run.end') this.closed = true;
     if (this.listeners.size === 0) return;
 
-    const event = structuredClone({ ...body, runId: this.runId, executionId: this.executionId, seq, ts: this.now(), locale: currentLocale() });
+    const event = structuredClone({ ...body, runId: this.runId, executionId: this.executionId, seq, ts: this.now() });
     freezeSnapshot(event);
     this.queue.push(event);
     if (this.dispatching) return;

@@ -17,6 +17,7 @@ import type {
   SettingSource,
 } from '@anthropic-ai/claude-agent-sdk';
 import { errorInfo } from '../errors.js';
+import { harnessEnvironment } from '../i18n.js';
 import type { PermissionGap } from './permissions.js';
 import { allowList, denyList, isReadOnlyTool, resolveTool, type AbstractTool } from './tools.js';
 import {
@@ -304,13 +305,14 @@ export class ClaudeCodeExecutor implements Executor {
       ...(typeof request.effort === 'string' ? { effort: request.effort } : {}),
       ...(request.schema === undefined ? {} : { outputFormat: { type: 'json_schema', schema: request.schema } }),
       ...(request.agentType === undefined ? {} : { agent: request.agentType }),
-      ...(this.options.env === undefined && Object.keys(mcpEnv).length === 0 ? {} : { env: mergeEnv({ ...this.options.env, ...mcpEnv }) }),
+      ...(this.options.env === undefined && Object.keys(mcpEnv).length === 0 && process.env.DW_LANG === undefined
+        ? {} : { env: mergeEnv({ ...this.options.env, ...mcpEnv }) }),
       ...(this.options.pathToClaudeCodeExecutable === undefined ? {} : { pathToClaudeCodeExecutable: this.options.pathToClaudeCodeExecutable }),
       ...(this.options.settingSources === undefined ? {} : { settingSources: this.options.settingSources }),
       ...(this.options.maxTurns === undefined ? {} : { maxTurns: this.options.maxTurns }),
       ...(this.options.persistSession === undefined ? {} : { persistSession: this.options.persistSession }),
       spawnClaudeCodeProcess: ({ command, args, cwd, env, signal }) => {
-        const spawned = spawn(command, args, { cwd, env, signal, stdio: 'pipe', windowsHide: true });
+        const spawned = spawn(command, args, { cwd, env: mergeEnv(env), signal, stdio: 'pipe', windowsHide: true });
         child = spawned;
         exited = new Promise<void>((resolve) => {
           spawned.once('exit', () => resolve());
@@ -387,11 +389,12 @@ async function exitWithin(exited: Promise<void>, ms: number): Promise<boolean> {
 
 /** The runtime's environment with `extra` laid over it; undefined removes a variable. */
 export function mergeEnv(extra: Record<string, string | undefined>): Record<string, string | undefined> {
-  const env: Record<string, string | undefined> = { ...process.env };
+  const env: Record<string, string | undefined> = harnessEnvironment({ ...process.env });
   for (const [key, value] of Object.entries(extra)) {
     if (value === undefined) delete env[key];
     else env[key] = value;
   }
+  delete env['DW_LANG'];
   return env;
 }
 

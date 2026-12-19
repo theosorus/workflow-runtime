@@ -32,9 +32,16 @@ Le script ne voit que des objets de son propre royaume `node:vm`. Tout le reste 
 | `src/executor/` | Contrat `Executor` (`types.ts`), registre, configuration des exécuteurs et modèles autorisés (`authorization.ts`, D5), trous de permissions, `canWrite` et `planCall` (`permissions.ts`, D6), vocabulaire abstrait des outils (`tools.ts`), adaptateur Claude Code (`claude-code.ts`), adaptateur OpenCode (`opencode.ts`, et `opencode-api.ts` pour le serveur et le client du SDK), adaptateur Codex (`codex.ts`, et `codex-api.ts` pour l'App Server), `FakeExecutor` (`fake.ts`). |
 | `src/journal/` | Interface `Journal` appelée par `agent()` (`types.ts`). `NoReuseJournal` : en mémoire, ne réutilise rien (défaut sans `journalDir`). `FileJournal` (`file-journal.ts`) : fichier `<journalDir>/<runId>/journal.jsonl`, verrou, reprise. `format.ts` : lignes du format `dw-journal/1`, lecture tolérante à une dernière ligne coupée, repli des générations. `writer.ts` : écriture append puis fsync par lots. `scheduler.ts` : la règle D15 à la reprise. |
 | `src/events/` | Types des événements et émetteur (`RunEventEmitter`). |
+| `src/i18n/` | Langue courante, catalogues typés fr/en, pluriels et descripteurs localisés additifs. Contrat public : [i18n.md](i18n.md), décision D23. |
 | `src/run.ts` | API publique `runWorkflow()`. |
 | `src/cli.ts`, `src/cli/` | Commande `dw` (`run`, `resume`, `runs`, `inspect`, `check`, `graph`, `init`, `demo`, `studio`), vues humaines, sortie JSON et NDJSON, Studio plein écran. Usage : README. |
 | `scripts/` | Essais réels contre les harnais installés (`smoke-*.ts`), lancés sur `dist/` après `npm run build`. Pas des tests : ils dépensent des jetons. |
+
+## Langue et diagnostics
+
+Le CLI résout `--lang`, puis `DW_LANG`, puis `fr` ; l’API utilise `locale`, avec `fr` par défaut. `AsyncLocalStorage` propage la langue aux chargements, au run et aux vues sans variable globale de traduction. Les catalogues fr/en ont les mêmes clés et placeholders. Les messages primaires sont localisés sans modifier `message`, et les textes fournisseur/script/utilisateur gardent leur `origin`.
+
+Les descripteurs optionnels voyagent dans les événements, les résultats et `dw-journal/1`. `runs` et `inspect` peuvent les retranscrire dans une autre langue. La langue est exclue des empreintes de plan et d’appel ; la VM ne reçoit que les champs d’erreur canoniques. `DW_LANG` est retiré des copies d’environnement des harnais. Voir [i18n.md](i18n.md) pour le contrat public et les replis.
 
 ## Chemin d'un appel `agent(prompt, opts)`
 

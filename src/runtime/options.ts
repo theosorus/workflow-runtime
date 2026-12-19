@@ -1,4 +1,5 @@
 import { WorkflowError } from '../errors.js';
+import type { MessageParams } from '../i18n.js';
 import type { AgentPermissions, Effort, EffortLevel, JsonSchema, ToolLists } from '../executor/types.js';
 import { canonicalExecutorId, DW_KEYS, EXECUTOR_ALIAS, PERMISSION_KEYS, TOOL_KEYS } from '../script/dw-options.js';
 
@@ -32,7 +33,7 @@ const MAX_TIMER_MS = 2_147_483_647;
  */
 export function parseAgentOptions(raw: unknown): AgentOptions {
   if (raw === undefined || raw === null) return { dw: { permissions: { mode: 'write' } } };
-  if (typeof raw !== 'object' || Array.isArray(raw)) throw invalid('agent() options must be an object', 'TypeError');
+  if (typeof raw !== 'object' || Array.isArray(raw)) throw invalid('agent() options must be an object', 'TypeError', 'runtime.options.object');
   const o = raw as Record<string, unknown>;
   const out: AgentOptions = { dw: parseDw(o['dw']) };
 
@@ -43,7 +44,7 @@ export function parseAgentOptions(raw: unknown): AgentOptions {
 
   const model = o['model'];
   if (model !== undefined && model !== null) {
-    if (typeof model !== 'string' || model === '') throw invalid('agent({model}) must be a non-empty string');
+    if (typeof model !== 'string' || model === '') throw invalid('agent({model}) must be a non-empty string', 'Error', 'runtime.options.model');
     out.model = model;
   }
 
@@ -55,14 +56,14 @@ export function parseAgentOptions(raw: unknown): AgentOptions {
 
   const isolation = o['isolation'];
   if (isolation !== undefined && isolation !== null) {
-    if (isolation === 'remote') throw invalid("agent({isolation:'remote'}) is not available");
-    if (isolation !== 'worktree') throw invalid(`agent({isolation}) only accepts 'worktree', got ${JSON.stringify(isolation)}`);
+    if (isolation === 'remote') throw invalid("agent({isolation:'remote'}) is not available", 'Error', 'runtime.options.isolationRemote');
+    if (isolation !== 'worktree') throw invalid(`agent({isolation}) only accepts 'worktree', got ${JSON.stringify(isolation)}`, 'Error', 'runtime.options.isolation', { value: JSON.stringify(isolation) ?? String(isolation) });
     out.isolation = 'worktree';
   }
 
   const agentType = o['agentType'];
   if (agentType !== undefined && agentType !== null) {
-    if (typeof agentType !== 'string' || agentType === '') throw invalid('agent({agentType}) must be a non-empty string');
+    if (typeof agentType !== 'string' || agentType === '') throw invalid('agent({agentType}) must be a non-empty string', 'Error', 'runtime.options.agentType');
     out.agentType = agentType;
   }
 
@@ -80,7 +81,7 @@ export function parseAgentOptions(raw: unknown): AgentOptions {
 
 function parseDw(raw: unknown): AgentOptions['dw'] {
   if (raw === undefined || raw === null) return { permissions: { mode: 'write' } };
-  if (typeof raw !== 'object' || Array.isArray(raw)) throw invalid('agent({dw}) must be an object', 'TypeError');
+  if (typeof raw !== 'object' || Array.isArray(raw)) throw invalid('agent({dw}) must be an object', 'TypeError', 'runtime.options.dwObject');
   const dw = raw as Record<string, unknown>;
   rejectUnknown(dw, DW_KEYS, 'dw', [EXECUTOR_ALIAS]);
   const out: AgentOptions['dw'] = { permissions: parsePermissions(dw['permissions']) };
@@ -88,14 +89,14 @@ function parseDw(raw: unknown): AgentOptions['dw'] {
   const name = dw['executor'] === undefined ? EXECUTOR_ALIAS : 'executor';
   const executor = dw[name];
   if (executor !== undefined) {
-    if (typeof executor !== 'string' || executor === '') throw invalid(`dw.${name} must be the id of a registered executor`);
+    if (typeof executor !== 'string' || executor === '') throw invalid(`dw.${name} must be the id of a registered executor`, 'Error', 'runtime.options.executorId', { name });
     out.executor = canonicalExecutorId(executor);
   }
   for (const key of ['skills', 'mcpServers'] as const) {
     const list = dw[key];
     if (list === undefined) continue;
     if (!Array.isArray(list) || !list.every((name: unknown) => typeof name === 'string' && name.length > 0)) {
-      throw invalid(`dw.${key} must be an array of names`);
+      throw invalid(`dw.${key} must be an array of names`, 'Error', 'runtime.options.names', { key });
     }
     out[key] = [...(list as string[])];
   }
@@ -104,18 +105,18 @@ function parseDw(raw: unknown): AgentOptions['dw'] {
 
 function parsePermissions(raw: unknown): AgentPermissions {
   if (raw === undefined) return { mode: 'write' };
-  if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) throw invalid('dw.permissions must be an object', 'TypeError');
+  if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) throw invalid('dw.permissions must be an object', 'TypeError', 'runtime.options.permissionsObject');
   const p = raw as Record<string, unknown>;
   rejectUnknown(p, PERMISSION_KEYS, 'dw.permissions');
   const mode = p['mode'] ?? 'write';
-  if (mode !== 'read-only' && mode !== 'write') throw invalid(`dw.permissions.mode must be 'read-only' or 'write', got ${JSON.stringify(mode)}`);
+  if (mode !== 'read-only' && mode !== 'write') throw invalid(`dw.permissions.mode must be 'read-only' or 'write', got ${JSON.stringify(mode)}`, 'Error', 'runtime.options.mode', { value: JSON.stringify(mode) ?? String(mode) });
   const out: AgentPermissions = { mode };
   if (p['tools'] !== undefined) out.tools = parseTools(p['tools']);
   return out;
 }
 
 function parseTools(raw: unknown): ToolLists {
-  if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) throw invalid('dw.permissions.tools must be an object', 'TypeError');
+  if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) throw invalid('dw.permissions.tools must be an object', 'TypeError', 'runtime.options.toolsObject');
   const t = raw as Record<string, unknown>;
   rejectUnknown(t, TOOL_KEYS, 'dw.permissions.tools');
   const out: ToolLists = {};
@@ -123,7 +124,7 @@ function parseTools(raw: unknown): ToolLists {
     const list = t[key];
     if (list === undefined) continue;
     if (!Array.isArray(list) || !list.every((name) => typeof name === 'string' && name !== '')) {
-      throw invalid(`dw.permissions.tools.${key} must be an array of tool names`);
+      throw invalid(`dw.permissions.tools.${key} must be an array of tool names`, 'Error', 'runtime.options.toolNames', { key });
     }
     out[key] = [...(list as string[])];
   }
@@ -132,7 +133,9 @@ function parseTools(raw: unknown): ToolLists {
 
 function rejectUnknown(object: Record<string, unknown>, known: readonly string[], where: string, aliases: readonly string[] = []): void {
   for (const key of Object.keys(object)) {
-    if (!known.includes(key) && !aliases.includes(key)) throw invalid(`unknown option ${where}.${key} (known: ${known.join(', ')})`);
+    if (!known.includes(key) && !aliases.includes(key)) {
+      throw invalid(`unknown option ${where}.${key} (known: ${known.join(', ')})`, 'Error', 'runtime.options.unknown', { where, key, known: known.join(', ') });
+    }
   }
 }
 
@@ -141,8 +144,8 @@ function optionalText(value: unknown): string | undefined {
   return typeof value === 'string' ? value : String(value);
 }
 
-function invalid(message: string, kind: 'Error' | 'TypeError' = 'Error'): WorkflowError {
-  return new WorkflowError('INVALID_OPTION', message, { kind });
+function invalid(message: string, kind: 'Error' | 'TypeError' = 'Error', messageKey?: string, params: MessageParams = {}): WorkflowError {
+  return new WorkflowError('INVALID_OPTION', message, { kind, ...(messageKey === undefined ? {} : { messageKey }), params });
 }
 
 /** Default label: the first 60 characters of the prompt, whitespace collapsed. */

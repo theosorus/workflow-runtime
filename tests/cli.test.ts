@@ -205,7 +205,7 @@ describe('dw run', () => {
       );
       const { code, stdout, stderr } = await cli(['run', file, '--args', '{"x":1}']);
       expect(code).toBe(0);
-      expect(stderr).toContain('fake executor');
+      expect(stderr).toContain('harnais factice');
       const output = JSON.parse(stdout) as { runId: string; result: unknown; agents: unknown[] };
       expect(output.result).toEqual({ found: { files: [] }, args: { x: 1 }, text: 'fake: hi' });
       expect(output.runId).toMatch(/^wf_[0-9a-f]{12}$/);
@@ -268,7 +268,9 @@ describe('dw run', () => {
       const file = join(dir, 'message.js');
       await writeFile(file, script("throw 'Arrêt demandé';"));
       const { stdout } = await cli(['run', file, '--simulate', '--format', 'json', '--no-journal']);
-      expect(JSON.parse(stdout).error.issues).toEqual([{ code: 'SCRIPT_ERROR', message: 'Arrêt demandé' }]);
+      expect(JSON.parse(stdout).error.issues).toMatchObject([{
+        code: 'SCRIPT_ERROR', message: 'Arrêt demandé', localizedMessage: 'Le script du workflow a échoué.', origin: 'script', locale: 'fr',
+      }]);
     });
   });
 
@@ -316,7 +318,7 @@ describe('dw run', () => {
 
       const unknown = await cli(['run', file, '--executor', 'unknown']);
       expect(unknown.code).toBe(2);
-      expect(unknown.stderr).toContain('unknown executor unknown');
+      expect(unknown.stderr).toContain('Harnais inconnu : unknown.');
 
       const codex = await cli(['run', file, '--executor', 'codex', '--permissions', '{"executors":{}}']);
       expect(codex.code).toBe(1);
@@ -331,7 +333,7 @@ describe('dw run', () => {
     expect((await cli(['run', 'x.js', '--resume', 'wf_x'])).code).toBe(2);
     const help = await cli(['--help']);
     expect(help.code).toBe(0);
-    expect(help.stdout).toContain('dw run <script>');
+    expect(help.stdout).toContain('dw run <fichier>');
   });
 
   it('streams ordered NDJSON with a new execution id on resume and passes run options', async () => {
@@ -422,9 +424,13 @@ describe('dw run', () => {
   it('writes only one terminal NDJSON record when an option fails validation', async () => {
     const { code, stdout } = await cli(['run', 'unused.js', '--events', '--concurrency', '1.5']);
     expect(code).toBe(1);
-    expect(records(stdout)).toEqual([{
+    expect(records(stdout)).toMatchObject([{
       type: 'run.result', version: 1, status: 'failed', exitCode: 1,
-      error: { code: 'INVALID_ARGS', message: '--concurrency must be a positive integer' },
+      error: expect.objectContaining({
+        code: 'INVALID_ARGS', message: '--concurrency must be a positive integer',
+        localizedMessage: '--concurrency doit être un entier positif.', messageKey: 'cli.positiveInteger',
+        params: { flag: '--concurrency' }, origin: 'runtime', locale: 'fr',
+      }),
     }]);
   });
 

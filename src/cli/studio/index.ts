@@ -393,7 +393,7 @@ class Studio {
 
   private async consume(command: string[], feed: StudioRunFeed, controller: AbortController, form?: StudioForm): Promise<void> {
     try {
-      await this.options.execute(command, {
+      await this.options.execute([...command, '--lang', this.options.locale ?? currentLocale()], {
         stdout: (line) => { feed.receive(line); this.drawSoon(); },
         stderr: (text) => { feed.log(text); this.drawSoon(); },
       }, controller.signal);
@@ -445,7 +445,7 @@ class Studio {
       this.state.workflows = [...manual, ...visible];
       this.chooseWorkflow(Math.max(0, this.state.workflows.findIndex((file) => file.path === selected)));
     } catch (error) {
-      if (!this.closed && request === this.discovery) this.notice(errorInfo(error).message, true);
+      if (!this.closed && request === this.discovery) this.notice(displayMessage(errorInfo(error)), true);
     } finally {
       if (request === this.discovery) this.state.workflowsLoading = false;
       this.drawSoon();
@@ -463,7 +463,7 @@ class Studio {
       this.state.history = entries;
       this.chooseHistory(Math.max(0, entries.findIndex((entry) => entry.runId === selected)), true);
     } catch (error) {
-      if (!this.closed && request === this.historyRequest) this.notice(errorInfo(error).message, true);
+      if (!this.closed && request === this.historyRequest) this.notice(displayMessage(errorInfo(error)), true);
     } finally {
       if (request === this.historyRequest) this.state.historyLoading = false;
       this.drawSoon();
@@ -511,7 +511,7 @@ class Studio {
       const inspection = await inspectWorkflowRun({ journalDir: this.journalDir, runId, includeResults: true, locale: currentLocale() });
       if (!this.closed && request === this.inspectionRequest) this.state.inspection = inspection;
     } catch (error) {
-      if (!this.closed && request === this.inspectionRequest) this.notice(errorInfo(error).message, true);
+      if (!this.closed && request === this.inspectionRequest) this.notice(displayMessage(errorInfo(error)), true);
     } finally {
       if (request === this.inspectionRequest) this.state.inspecting = false;
       this.drawSoon();

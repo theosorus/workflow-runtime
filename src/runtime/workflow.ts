@@ -1,5 +1,6 @@
 import { dirname, resolve } from 'node:path';
 import { WorkflowError, errorInfo, isErrorCode, type ErrorInfo, type ScriptIssue } from '../errors.js';
+import { currentLocale, localizeDescriptor } from '../i18n.js';
 import { loadScript, loadScriptFile, type LoadedScript } from '../script/load.js';
 import { toHost } from '../vm/marshal.js';
 import { Sandbox, type SandboxBridge } from '../vm/sandbox.js';
@@ -17,12 +18,23 @@ export class ScriptRuntimeError extends WorkflowError {
 
   constructor(workflowName: string, thrown: unknown, script?: Pick<LoadedScript, 'filename' | 'source'>) {
     const info = errorInfo(thrown);
+    const origin = info.origin ?? 'script';
     super(isErrorCode(info.code) ? info.code : 'SCRIPT_ERROR',
-      `workflow "${workflowName}" failed: ${info.name}: ${info.message}`, { name: 'ScriptRuntimeError' });
+      `workflow "${workflowName}" failed: ${info.name}: ${info.message}`, {
+        name: 'ScriptRuntimeError',
+        ...(info.messageKey === undefined ? {} : { messageKey: info.messageKey }),
+        ...(info.params === undefined ? {} : { params: info.params }),
+        origin,
+        locale: info.locale ?? currentLocale(),
+      });
     this.scriptStack = readStack(thrown);
     this.issue = {
-      code: this.code,
-      message: info.name === 'Error' ? info.message : [info.name, info.message].join(' · '),
+      ...localizeDescriptor({
+        code: this.code,
+        message: info.name === 'Error' ? info.message : [info.name, info.message].join(' · '),
+        ...(info.messageKey === undefined ? {} : { messageKey: info.messageKey }),
+        ...(info.params === undefined ? {} : { params: info.params }),
+      }, info.locale ?? currentLocale(), origin),
       ...scriptLocation(this.scriptStack, script),
     };
   }

@@ -16,7 +16,7 @@ import { CliOutput } from './cli/output.js';
 import { errorBlock, RunView, type RunPayload } from './cli/run-view.js';
 import { heading, oneLine, palette, shellArg, terminalText, type Paint } from './cli/terminal.js';
 import { ScriptLoadError, WorkflowError, errorInfo, resolveLanguage, type Diagnostic } from './errors.js';
-import { currentLocale, displayMessage, localizeDescriptor, t, withLocale, type Language } from './i18n.js';
+import { currentLocale, displayMessage, localizeDescriptor, t, withLocale, type Language, type MessageParams } from './i18n.js';
 import type { RunStatus } from './events/types.js';
 import { createAuthorizer, validatePermissionsConfig, type PermissionsConfig } from './executor/authorization.js';
 import { BUILTIN_EXECUTOR_IDS, createBuiltinExecutor, HARNESS_CONFIG_ENV, readHarnessConfiguration } from './executor/configuration.js';
@@ -72,18 +72,23 @@ export async function main(argv: string[], io: CliIo = defaultIo(), signal?: Abo
     const code = info.code === undefined ? '' : `[${info.code}] `;
     return commandError(io, `${code}${displayMessage(info)}`, commandName(argv));
   }
-  delete process.env.DW_LANG;
   return withLocale(locale, () => mainLocalized(argv, io, signal, profileEnvironment));
 }
 
 function cliLanguage(argv: string[]): Language {
-  const { values } = parseArgs({
-    args: argv,
-    allowPositionals: true,
-    strict: false,
-    options: { lang: { type: 'string' } },
-  });
-  return resolveLanguage(values.lang ?? process.env.DW_LANG ?? currentLocale());
+  try {
+    const { values } = parseArgs({
+      args: argv,
+      allowPositionals: true,
+      strict: false,
+      options: { lang: { type: 'string' } },
+    });
+    return resolveLanguage(values.lang ?? process.env.DW_LANG ?? currentLocale());
+  } catch (error) {
+    if (error instanceof WorkflowError && error.code === 'INVALID_LANGUAGE') throw error;
+    const detail = errorInfo(error).message;
+    throw new WorkflowError('INVALID_ARGS', detail, { messageKey: 'cli.parse', params: { detail } });
+  }
 }
 
 function commandName(argv: string[]): Command | undefined {
@@ -112,7 +117,9 @@ async function mainLocalized(argv: string[], io: CliIo, signal?: AbortSignal, pr
     if (isCommand(first)) command = first;
     format = outputFormat(parsed.values, io.terminal !== undefined);
   } catch (error) {
-    return commandError(io, displayMessage(errorInfo(error)), command);
+    const info = errorInfo(error);
+    const failure = error instanceof WorkflowError ? error : invalidArgs(info.message, 'cli.parse', { detail: info.message });
+    return commandError(io, displayMessage(failure), command);
   }
   const paint = palette(format === 'human' && (io.terminal?.color ?? false) && !parsed.values['no-color']);
   if (parsed.values.help) {
@@ -206,6 +213,7 @@ async function execute(
     ...(io.terminal?.columns && !values['no-color'] ? { columns: io.terminal.columns } : {}),
     ...(values.model !== undefined ? { model: values.model } : {}),
     ...(journalDir === undefined ? {} : { journalDir }),
+    locale: currentLocale(),
   });
   const ids = executorIds.length === 0 ? ['fake'] : [...new Set(executorIds)];
   let options: Awaited<ReturnType<typeof readOptions>>;
@@ -228,7 +236,7 @@ async function execute(
     const info = errorInfo(error);
     const failure = localizeDescriptor({
       ...info,
-      code: info.code ?? 'INVALID_ARGS',
+      code: 'INVALID_ARGS',
     }, currentLocale(), info.origin ?? 'runtime');
     return output.finish({ ...(simulate ? { simulated: true } : {}), error: failure }, 'failed', 1);
   }
@@ -291,7 +299,9 @@ async function openStudio(io: CliIo, cwd: string, color: boolean, mouse: boolean
   try {
     return await terminal.studio({ cwd, color: terminal.color && color, mouse, locale: currentLocale() }, signal);
   } catch (error) {
-    io.stderr(`dw  ${oneLine(displayMessage(errorInfo(error)))}\n`);
+    const info = errorInfo(error);
+    const failure = error instanceof WorkflowError ? error : invalidArgs(info.message, 'cli.parse', { detail: info.message });
+    io.stderr(`dw  ${oneLine(displayMessage(failure))}\n`);
     return 1;
   }
 }
@@ -325,7 +335,7 @@ async function executeModels(
     const models = await discoverModels(executor, profileConfiguration(profileEnvironment),
       signal === undefined ? deadline : AbortSignal.any([signal, deadline]), currentLocale());
     if (format === 'json') {
-      await io.stdout(`${JSON.stringify({ version: 1, locale: currentLocale(), executor, models }, null, 2)}\n`);
+      await io.stdout(`${JSON.stringify({ version: 1, executor, models }, null, 2)}\n`);
     } else {
       const lines = models.map((model) => `  ${paint(model.id, 'accent')}${model.name === undefined ? '' : `  ${model.name}`}`);
       await io.stdout(`\n${heading(paint, t('cli.modelsTitle', { executor }))}\n${lines.length === 0 ? `  ${t('cli.noModels')}` : lines.join('\n')}\n`);
@@ -350,7 +360,7 @@ async function executeBuilder(
   const stream = new AbortController();
   let lines = Promise.resolve();
   const emit = (type: string, fields: object = {}) => {
-    lines = lines.then(async () => { await io.stdout(`${JSON.stringify({ version: 1, locale: currentLocale(), type: `builder.${type}`, ...fields })}\n`); })
+    lines = lines.then(async () => { await io.stdout(`${JSON.stringify({ version: 1, type: `builder.${type}`, ...fields })}\n`); })
       .catch((error: unknown) => stream.abort(error));
   };
   try {
@@ -379,6 +389,7 @@ async function executeBuilder(
       ...(budget === undefined ? {} : { budget }),
       ...(timeoutMs === undefined ? {} : { timeoutMs }),
       ...(cwd === undefined ? {} : { cwd }),
+      locale: currentLocale(),
       signal: signal === undefined ? stream.signal : AbortSignal.any([signal, stream.signal]),
       ...(format === 'ndjson' ? { onProgress: ({ type, ...fields }) => emit(type, fields) } : {}),
     });
@@ -392,15 +403,17 @@ async function executeBuilder(
         lines.push('', terminalText(question.prompt), ...question.choices.map((choice) => `  • ${oneLine(choice)}`));
       }
       for (const issue of reply.issues ?? []) {
-        lines.push(`  ${issue.line === undefined ? '' : `Ligne ${issue.line} · `}${oneLine(issue.message)}`);
+        const line = issue.line === undefined ? '' : `${t('cli.line', { line: issue.line })} · `;
+        lines.push(`  ${line}${oneLine(displayMessage(issue))}`);
       }
-      for (const warning of reply.warnings ?? []) lines.push(`  ${oneLine(warning)}`);
+      const warnings: readonly (string | Diagnostic)[] = reply.warningDetails ?? reply.warnings ?? [];
+      for (const warning of warnings) lines.push(`  ${oneLine(typeof warning === 'string' ? warning : displayMessage(warning))}`);
       if (reply.script !== undefined) lines.push('', terminalText(reply.script.trimEnd()));
       await io.stdout(`${lines.join('\n')}\n`);
     }
     return 0;
   } catch (error) {
-    const failure = describeFailure(error).error ?? { message: errorInfo(error).message };
+    const failure = describeFailure(error).error ?? localizeDescriptor(errorInfo(error));
     if (format === 'ndjson') {
       emit('result', { error: failure });
       await lines;
@@ -419,34 +432,35 @@ async function auxiliary(
   values: Values,
   { io, paint, format }: { io: CliIo; paint: Paint; format: 'human' | 'json' },
 ): Promise<number> {
+  const locale = currentLocale();
   const send = (value: object, rendered: () => string) => io.stdout(format === 'human'
     ? rendered()
     : `${JSON.stringify(value, null, 2)}\n`);
   const journalDir = values['journal-dir'] ?? DEFAULT_JOURNAL;
   try {
-    if (journalDir === '') throw new Error('--journal-dir doit désigner un dossier.');
+    if (journalDir === '') throw invalidArgs('--journal-dir doit désigner un dossier.', 'cli.journalDirectory');
     switch (command) {
       case 'init': {
         const path = argument ?? 'workflow.js';
-        await writeStarter(path);
+        await writeStarter(path, locale);
         const commandPath = terminalText(shellArg(path.startsWith('-') ? `./${path}` : path));
         await send({ path }, () => [
           '',
-          heading(paint, 'Workflow créé'),
+          heading(paint, t('cli.created', {}, locale)),
           `  ${oneLine(path)}`,
           '',
-          `  Vérifier  ${paint(`dw check ${commandPath}`, 'accent')}`,
-          `  Simuler   ${paint(`dw run ${commandPath} --simulate`, 'accent')}`,
+          `  ${t('cli.checkCommand', {}, locale)}  ${paint(`dw check ${commandPath}`, 'accent')}`,
+          `  ${t('cli.simulateCommand', {}, locale)}   ${paint(`dw run ${commandPath} --simulate`, 'accent')}`,
           '',
         ].join('\n'));
         break;
       }
       case 'check': {
         const path = argument!;
-        const meta = await checkScript(path);
+        const meta = await checkScript(path, locale);
         await send({ path, meta }, () => [
           '',
-          `${paint('✓', 'success')}  ${heading(paint, 'Script valide')}`,
+          `${paint('✓', 'success')}  ${heading(paint, t('cli.validScript', {}, locale))}`,
           `   ${oneLine(meta.name)}  ·  ${oneLine(path)}`,
           `   ${oneLine(meta.description)}`,
           ...(meta.phases ?? []).map((phase) => `   · ${oneLine(phase.title)}`),
@@ -456,18 +470,20 @@ async function auxiliary(
       }
       case 'runs': {
         const limit = positiveInteger(values.limit, '--limit') ?? 15;
-        const entries = await listWorkflowRuns(journalDir, limit);
-        await send({ version: 1, runs: entries }, () => renderHistory(entries, journalDir, paint));
+        const entries = (await listWorkflowRuns(journalDir, limit, locale)).map((entry) => 'failure' in entry && entry.failure
+          ? { ...entry, failure: localizeDescriptor(entry.failure, locale, entry.failure.origin ?? 'runtime') }
+          : entry);
+        await send({ version: 1, runs: entries }, () => renderHistory(entries, journalDir, paint, locale));
         break;
       }
       case 'graph': {
-        const graph = await describeWorkflowGraph(argument!, { knownExecutors: BUILTIN_EXECUTOR_IDS });
+        const graph = await describeWorkflowGraph(argument!, { knownExecutors: BUILTIN_EXECUTOR_IDS, locale });
         await send(graph, () => `${JSON.stringify(graph, null, 2)}\n`);
         break;
       }
       case 'inspect': {
-        const snapshot = await inspectWorkflowRun({ runId: argument!, journalDir, includeResults: values.results === true });
-        await send(snapshot, () => renderInspection(snapshot, paint));
+        const snapshot = await inspectWorkflowRun({ runId: argument!, journalDir, includeResults: values.results === true, locale });
+        await send(snapshot, () => renderInspection(snapshot, paint, locale));
         break;
       }
     }
@@ -475,9 +491,15 @@ async function auxiliary(
   } catch (error) {
     const payload = describeFailure(error);
     if (command === 'init' && errorInfo(error).code === 'EEXIST') {
-      payload.error = { code: 'EEXIST', message: `Le fichier ${argument ?? 'workflow.js'} existe déjà. Choisis un autre nom.` };
+      const path = argument ?? 'workflow.js';
+      payload.error = localizeDescriptor({
+        code: 'EEXIST',
+        message: `Le fichier ${path} existe déjà. Choisis un autre nom.`,
+        messageKey: 'cli.fileExists',
+        params: { path },
+      }, locale, 'runtime');
     }
-    await send(payload, () => `\n${errorBlock(payload.error ?? { message: errorInfo(error).message }, paint)}\n`);
+    await send(payload, () => `\n${errorBlock(payload.error ?? localizeDescriptor(errorInfo(error), locale), paint, locale)}\n`);
     return 1;
   }
 }
@@ -526,13 +548,13 @@ async function readOptions(values: ReturnType<typeof parse>['values']) {
   const cwd = values.cwd;
   if (cwd !== undefined) {
     const directory = cwd === '' ? undefined : await stat(cwd).catch(() => undefined);
-    if (!directory?.isDirectory()) throw new Error('--cwd must name an existing directory');
+    if (!directory?.isDirectory()) throw invalidArgs('--cwd must name an existing directory', 'cli.cwdMissing');
   }
   const acknowledgeUnconfirmed = values['acknowledge-unconfirmed'];
   const resumeContext = values['resume-context'];
-  if (acknowledgeUnconfirmed && values.resume === undefined) throw new Error('--acknowledge-unconfirmed needs --resume');
+  if (acknowledgeUnconfirmed && values.resume === undefined) throw invalidArgs('--acknowledge-unconfirmed needs --resume', 'cli.acknowledgeNeedsResume');
   const trustReadOnly = values['trust-read-only'];
-  if (trustReadOnly && values.resume === undefined) throw new Error('--trust-read-only needs --resume');
+  if (trustReadOnly && values.resume === undefined) throw invalidArgs('--trust-read-only needs --resume', 'cli.trustNeedsResume');
 
   const args = values.args === undefined ? undefined : await readJson(values.args, '--args');
   let permissionsConfig: PermissionsConfig | undefined;
@@ -540,13 +562,13 @@ async function readOptions(values: ReturnType<typeof parse>['values']) {
     permissionsConfig = validatePermissionsConfig(await readJson(values.permissions, '--permissions'));
   }
   if (values.model !== undefined) {
-    if (values.permissions !== undefined) throw new Error('--model et --permissions sont incompatibles.');
+    if (values.permissions !== undefined) throw invalidArgs('--model et --permissions sont incompatibles.', 'cli.modelPermissionsConflict');
     const executor = values.executor?.[0];
     if (!executor || executor === 'fake' || values.executor?.length !== 1) {
-      throw new Error('--model nécessite un seul harnais réel choisi avec --executor.');
+      throw invalidArgs('--model nécessite un seul harnais réel choisi avec --executor.', 'cli.modelNeedsExecutor');
     }
     const model = values.model.trim();
-    if (!model) throw new Error('--model doit contenir un identifiant de modèle.');
+    if (!model) throw invalidArgs('--model doit contenir un identifiant de modèle.', 'cli.modelEmpty');
     permissionsConfig = validatePermissionsConfig({ executors: { [executor]: { enabled: true, models: [model], defaultModel: model } } });
   }
   return {
@@ -567,7 +589,7 @@ function positiveInteger(value: string | undefined, flag: string): number | unde
   if (value === undefined) return undefined;
   const parsed = Number(value);
   if (!/^\d+$/.test(value) || !Number.isSafeInteger(parsed) || parsed < 1) {
-    throw new Error(`${flag} must be a positive integer`);
+    throw invalidArgs(`${flag} must be a positive integer`, 'cli.positiveInteger', { flag });
   }
   return parsed;
 }
@@ -578,13 +600,18 @@ async function readJson(value: string, flag: string): Promise<unknown> {
   try {
     return JSON.parse(text) as unknown;
   } catch (error) {
-    throw new Error(`${flag} is not valid JSON: ${errorInfo(error).message}`);
+    const detail = errorInfo(error).message;
+    throw invalidArgs(`${flag} is not valid JSON: ${detail}`, 'cli.invalidJson', { flag, detail });
   }
+}
+
+function invalidArgs(message: string, messageKey: string, params: MessageParams = {}): WorkflowError {
+  return new WorkflowError('INVALID_ARGS', message, { messageKey, params });
 }
 
 function describeFailure(error: unknown): RunPayload {
   if (error instanceof ScriptLoadError) {
-    return { error: { code: error.code, message: error.message, issues: error.issues } };
+    return { error: { ...failureDescriptor(error), issues: error.issues } };
   }
   if (error instanceof RunFailedError) {
     return {
@@ -593,8 +620,7 @@ function describeFailure(error: unknown): RunPayload {
       ...(error.simulated === undefined ? {} : { simulated: error.simulated }),
       status: error.status,
       error: {
-        code: error.code,
-        message: error.message,
+        ...failureDescriptor(error),
         ...(error.scriptStack ? { stack: error.scriptStack } : {}),
         ...(error.scriptIssue ? { issues: [error.scriptIssue] } : {}),
       },
@@ -605,8 +631,12 @@ function describeFailure(error: unknown): RunPayload {
       racyScopes: error.racyScopes,
     };
   }
-  if (error instanceof WorkflowError) return { error: { code: error.code, message: error.message } };
-  return { error: { message: errorInfo(error).message } };
+  return { error: failureDescriptor(error) };
+}
+
+function failureDescriptor(error: unknown): Diagnostic {
+  const info = errorInfo(error);
+  return localizeDescriptor(info, currentLocale(), info.origin ?? 'runtime');
 }
 
 function profileConfiguration(environment?: ProfileEnvironment) {
@@ -622,7 +652,7 @@ function defaultIo(profileEnvironment?: ProfileEnvironment): CliIo {
   const choose = isTty && process.stdin.isTTY
     ? (signal?: AbortSignal) => chooseCommand(process.stdin, process.stdout, signal, color) : undefined;
   const studio = choose && smartTerminal
-    ? async (settings: { cwd: string; color: boolean; mouse: boolean }, signal?: AbortSignal) => {
+    ? async (settings: { cwd: string; color: boolean; mouse: boolean; locale: Language }, signal?: AbortSignal) => {
       const environment = typeof profileEnvironment === 'function' ? profileEnvironment(true) : profileEnvironment;
       return (await import('./cli/studio/index.js')).startStudio({
         ...settings, input: process.stdin, output: process.stdout,
@@ -666,7 +696,7 @@ if (isEntryPoint()) {
   process.stdout.on('error', () => {});
   // A script promise nobody handles must not crash the CLI.
   process.on('unhandledRejection', (reason) => {
-    process.stderr.write(`dw: unhandled rejection in the workflow: ${oneLine(errorInfo(reason).message)}\n`);
+    process.stderr.write(`${t('cli.unhandledRejection', { message: oneLine(displayMessage(errorInfo(reason))) })}\n`);
   });
   const controller = new AbortController();
   let signalExitCode: number | undefined;
@@ -685,7 +715,7 @@ if (isEntryPoint()) {
       process.exitCode = signalExitCode ?? code;
     },
     (error: unknown) => {
-      process.stderr.write(`dw: ${oneLine(errorInfo(error).message)}\n`);
+      process.stderr.write(`dw: ${oneLine(displayMessage(errorInfo(error)))}\n`);
       process.exitCode = signalExitCode ?? 1;
     },
   ).finally(() => {

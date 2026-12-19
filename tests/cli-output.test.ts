@@ -9,11 +9,11 @@ describe('CLI event transport', () => {
     const events = new RunEventEmitter('wf_sample');
     events.on(output.onEvent);
     events.emit({
-      type: 'permission.gap', gap: 'read-only', message: 'result may involve writes',
+      type: 'permission.gap', gap: 'read-only', message: 'result may involve writes', code: 'PERMISSION_GAP', origin: 'harness',
       call: { label: 'review', path: '', slot: 'a0', callId: 'a0', index: 0, executor: 'fake' },
       requested: { mode: 'read-only' },
     });
-    expect(messages).toEqual(['dw: review: result may involve writes\n']);
+    expect(messages).toEqual(['dw: review: Le harnais ne peut pas garantir toutes les permissions demandées.\n']);
   });
 
   it('waits for an asynchronous destination without reordering the terminal record', async () => {

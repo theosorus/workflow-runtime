@@ -157,6 +157,20 @@ Le client doit lire stdout pendant le run. Si la file d’événements non livr�
 
 Si une erreur du script comporte une position identifiable, `error.issues[]` contient `line` (première ligne à 1) et `column` (première colonne à 0) dans le JSON ou dans `run.result`. Un client doit pouvoir afficher le message seul quand la position est inconnue.
 
+**Choisir la langue de l’interface**
+
+L’aide, les erreurs, les vues humaines, le Studio terminal, l’historique, le graphe, la démo et le Builder simulé sont disponibles en français et en anglais. Le français est le défaut.
+
+```sh
+dw --lang en --help
+DW_LANG=en dw runs
+dw run workflow.js --lang fr --simulate
+```
+
+`--lang fr|en` est commun à toutes les commandes. La priorité est **flag > `DW_LANG` > fr**. Une autre valeur produit `INVALID_LANGUAGE` et un code de sortie 2. L’API accepte `locale: 'fr' | 'en'` dans `RunWorkflowOptions` et les options équivalentes exposées.
+
+Les diagnostics conservent `message` et ajoutent optionnellement `localizedMessage`, `messageKey`, `params`, `origin` et `locale`. Les anciens journaux restent lisibles ; `runs` et `inspect` retranscrivent les nouveaux descripteurs dans la langue demandée. La langue ne change ni les hashes ni la réutilisation des appels. `DW_LANG` n’est pas transmis aux harnais. Le contrat complet et l’intégration de l’app sont documentés dans [docs/i18n.md](docs/i18n.md).
+
 **Lire le graphe avant un lancement**
 
 `dw graph workflow.js --json` analyse le script sans l’exécuter. La réponse `version: 1` décrit `meta`, les `nodes` et leurs `children`. Les appels indirects, les conditions et le nombre d’itérations se précisent pendant le run.
@@ -185,6 +199,7 @@ Pour produire le paquet local, lance `npm ci` puis `npm pack`. L’étape `prepa
 - `docs/open-questions.md` : ce qui reste ouvert, avec les propositions déjà discutées
 - `docs/claude-code-compat.md` : le format Claude Code de référence (API, limites, reprise, budget)
 - `docs/architecture.md` : modules du runtime, chemin d'un appel d'agent, choix et écarts connus avec Claude Code
+- `docs/i18n.md` : langues, descripteurs localisés, compatibilité et intégration des clients
 - `docs/harnesses.md` : les trois harnais de la V1 et ce qu'il faut vérifier sur chacun
 - `docs/prior-art/` : analyses des projets existants
 - `docs/idees-a-reprendre.md` : bonnes idées repérées ailleurs, à reprendre le moment venu

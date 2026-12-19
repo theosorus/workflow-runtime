@@ -1,126 +1,139 @@
+import { currentLocale, t, type Language, type MessageKey } from '../i18n.js';
 import { heading, type Paint } from './terminal.js';
 
 const commands = {
-  studio: ['dw studio [dossier]', 'Ouvrir l’application plein écran à la souris et au clavier'],
-  demo: ['dw demo', 'Explorer un workflow simulé de bout en bout'],
-  init: ['dw init [script]', 'Créer un premier script, par défaut workflow.js'],
-  check: ['dw check <script>', 'Vérifier le script et lire ses métadonnées'],
-  graph: ['dw graph <script>', 'Lire la structure statique du script sans l’exécuter'],
-  builder: ['dw builder --request <json|@fichier> --executor <id>', 'Discuter avec le builder et proposer un workflow'],
-  models: ['dw models --executor <id>', 'Lister les modèles disponibles sans démarrer d’agent'],
-  run: ['dw run <script>', 'Lancer et suivre un workflow'],
-  runs: ['dw runs', 'Retrouver ses exécutions journalisées'],
-  inspect: ['dw inspect <runId>', 'Consulter les générations, agents et résultats'],
-  resume: ['dw resume <runId> <script>', 'Relancer un run avec son journal'],
-} as const;
+  studio: ['dw studio [{directory}]', 'help.command.studio'],
+  demo: ['dw demo', 'help.command.demo'],
+  init: ['dw init [{file}]', 'help.command.init'],
+  check: ['dw check <{file}>', 'help.command.check'],
+  graph: ['dw graph <{file}>', 'help.command.graph'],
+  builder: ['dw builder --request <json|@{file}> --executor <id>', 'help.command.builder'],
+  models: ['dw models --executor <id>', 'help.command.models'],
+  run: ['dw run <{file}>', 'help.command.run'],
+  runs: ['dw runs', 'help.command.runs'],
+  inspect: ['dw inspect <runId>', 'help.command.inspect'],
+  resume: ['dw resume <runId> <{file}>', 'help.command.resume'],
+} as const satisfies Record<string, readonly [string, MessageKey]>;
 
 export type Command = keyof typeof commands;
+type Option = readonly [string, MessageKey];
 
-export function commandUsage(command: Command): string {
-  return commands[command][0];
+export function commandUsage(command: Command, locale: Language = currentLocale()): string {
+  return commands[command][0]
+    .replaceAll('{directory}', t('help.meta.directory', {}, locale))
+    .replaceAll('{file}', t('help.meta.file', {}, locale));
 }
 
 export function isCommand(value: string | undefined): value is Command {
   return value !== undefined && Object.hasOwn(commands, value);
 }
 
-const runOptions = [
-  ['--simulate', 'Exécuter les étapes avec le simulateur local, profils, outils et worktrees désactivés.'],
-  ['--executor <id>', 'fake, opencode, claude-code ou codex. Défaut fake. Si répété, le premier est le défaut.'],
-  ['--model <id>', 'Modèle unique autorisé et choisi par défaut pour un harnais réel explicite.'],
-  ['--args <json|@fichier>', 'Données JSON mises à disposition du script.'],
-  ['--cwd <dossier>', 'Dossier de travail des agents.'],
-  ['--budget <jetons>', 'Seuil de sortie qui bloque le lancement de nouvelles tentatives.'],
-  ['--concurrency <n>', 'Nombre maximal d’agents actifs en parallèle.'],
-  ['--timeout-ms <ms>', 'Délai maximal d’exécution du workflow. Aucun par défaut.'],
-  ['--stall-ms <ms>', 'Silence d’un agent avant de relancer sa tentative, 20 minutes par défaut.'],
-  ['--permissions <json|@fichier>', 'Politique des harnais et des modèles. Alternative à --model.'],
-  ['--fail-on-agent-error', 'Code de sortie 1 en cas d’erreur d’agent ou de branche, résultat partiel conservé.'],
+const runOptions: readonly Option[] = [
+  ['--simulate', 'help.option.simulate'],
+  ['--executor <id>', 'help.option.executor'],
+  ['--model <id>', 'help.option.model'],
+  ['--args <json|@{file}>', 'help.option.args'],
+  ['--cwd <{directory}>', 'help.option.cwd'],
+  ['--budget <{tokens}>', 'help.option.budget'],
+  ['--concurrency <n>', 'help.option.concurrency'],
+  ['--timeout-ms <ms>', 'help.option.timeout'],
+  ['--stall-ms <ms>', 'help.option.stall'],
+  ['--permissions <json|@{file}>', 'help.option.permissions'],
+  ['--fail-on-agent-error', 'help.option.fail'],
 ];
 
-const journalOption = ['--journal-dir <dossier>', 'Emplacement du journal. La vue terminal utilise .dw/runs par défaut.'] as const;
-const resumeOptions = [
-  ['--resume-context <id>', 'Révision non secrète des entrées ou de la configuration du harnais.'],
-  ['--acknowledge-unconfirmed', 'Acquitter un arrêt incertain après avoir inspecté ses effets.'],
-  ['--trust-read-only', 'Garder les réponses des agents en lecture seule, même si le harnais ne la garantit pas.'],
+const journalOption: Option = ['--journal-dir <{directory}>', 'help.option.journal'];
+const resumeOptions: readonly Option[] = [
+  ['--resume-context <id>', 'help.option.resumeContext'],
+  ['--acknowledge-unconfirmed', 'help.option.acknowledge'],
+  ['--trust-read-only', 'help.option.trust'],
 ];
-const presentation = [
-  ['--json', 'Raccourci pour --format json.'],
-  ['--no-color', 'Retirer les couleurs.'],
-  ['-h, --help', 'Afficher l’aide de la commande.'],
+const presentation: readonly Option[] = [
+  ['--json', 'help.json'],
+  ['--no-color', 'help.noColor'],
+  ['--lang fr|en', 'help.lang'],
+  ['-h, --help', 'help.help'],
 ];
-const streaming = ['--events', 'Événements NDJSON versionnés, terminés par run.result. Alias de --format ndjson.'] as const;
+const streaming: Option = ['--events', 'help.events'];
 
-export function commandHelp(paint: Paint, command?: Command): string {
+export function commandHelp(paint: Paint, command?: Command, locale: Language = currentLocale()): string {
   if (command === undefined) {
+    const rows = Object.entries(commands).map(([name, [, key]]) => [commandUsage(name as Command, locale), key] as Option);
     return [
       '',
       `${paint('DW', 'accent')}  ${paint('Dynamic Workflow', 'heading')}`,
-      'Orchestre et suis des workflows d’agents depuis le terminal.',
+      t('help.tagline', {}, locale),
       '',
-      heading(paint, 'Commandes'),
-      optionRows(paint, Object.values(commands)),
+      heading(paint, t('help.commands', {}, locale)),
+      optionRows(paint, rows, locale),
       '',
-      heading(paint, 'Premier lancement'),
-      `  ${paint('dw demo', 'accent')}   Essaie le parcours sans fournisseur de modèle.`,
-      `  ${paint('dw', 'accent')}        Ouvre le Studio dans un terminal interactif.`,
+      heading(paint, t('help.firstRun', {}, locale)),
+      `  ${paint('dw demo', 'accent')}   ${t('help.demo', {}, locale)}`,
+      `  ${paint('dw', 'accent')}        ${t('help.studio', {}, locale)}`,
       '',
-      'Utilise dw <commande> --help pour les options.',
+      t('help.more', {}, locale),
     ].join('\n') + '\n';
   }
-  const [usage, description] = commands[command];
-  const lines = ['', heading(paint, usage), description, ''];
+  const [, description] = commands[command];
+  const lines = ['', heading(paint, commandUsage(command, locale)), t(description, {}, locale), ''];
   if (command === 'studio') {
-    lines.push('Clique sur les onglets et les actions. Utilise Tab et Entrée au clavier.', '',
+    lines.push(t('help.studioControls', {}, locale), '',
       optionRows(paint, [
-        ['--no-mouse', 'Utiliser uniquement le clavier.'],
-        ['--no-color', 'Retirer les couleurs.'],
-        ['-h, --help', 'Afficher cette aide.'],
-      ]));
+        ['--no-mouse', 'help.keyboardOnly'],
+        ['--no-color', 'help.noColor'],
+        ['--lang fr|en', 'help.lang'],
+        ['-h, --help', 'help.thisHelp'],
+      ], locale));
     return lines.join('\n') + '\n';
   }
-  let options: readonly (readonly string[])[] = [];
+  let options: readonly Option[] = [];
   const run = command === 'run' || command === 'resume';
   if (run) {
-    const journalRun = command === 'run' ? [
-      ['--no-journal', 'Exécuter sans écrire de journal.'],
-      ['--resume <runId>', 'Reprendre un run. Utilise le même script et les mêmes options.'],
+    const journalRun: readonly Option[] = command === 'run' ? [
+      ['--no-journal', 'help.noJournal'],
+      ['--resume <runId>', 'help.resume'],
     ] : [];
-    lines.push(heading(paint, 'Exécution'), optionRows(paint, runOptions), '', heading(paint, 'Journal'));
-    lines.push(optionRows(paint, [journalOption, ...journalRun, ...resumeOptions]), '');
+    lines.push(heading(paint, t('help.execution', {}, locale)), optionRows(paint, runOptions, locale), '', heading(paint, t('help.journal', {}, locale)));
+    lines.push(optionRows(paint, [journalOption, ...journalRun, ...resumeOptions], locale), '');
   }
-  if (command === 'inspect') options = [journalOption, ['--results', 'Afficher aussi les valeurs journalisées des agents.']];
+  if (command === 'inspect') options = [journalOption, ['--results', 'help.option.results']];
   if (command === 'builder') options = [
-    ['--request <json|@fichier>', 'Conversation, script courant et préférences de création.'],
-    ['--executor <id>', 'Un harnais parmi claude-code, codex, opencode et fake.'],
-    ['--model <id>', 'Modèle du builder. Sans cette option, le harnais utilise son modèle par défaut.'],
-    ['--permissions <json|@fichier>', 'Politique d’autorisation des harnais et des modèles.'],
-    ['--budget <jetons>', 'Seuil de jetons de sortie pour les nouvelles tentatives.'],
-    ['--timeout-ms <ms>', 'Délai maximal pour un tour.'],
+    ['--request <json|@{file}>', 'help.option.request'],
+    ['--executor <id>', 'help.option.builderExecutor'],
+    ['--model <id>', 'help.option.builderModel'],
+    ['--permissions <json|@{file}>', 'help.option.builderPermissions'],
+    ['--budget <{tokens}>', 'help.option.builderBudget'],
+    ['--timeout-ms <ms>', 'help.option.builderTimeout'],
   ];
   if (command === 'models') options = [
-    ['--executor <id>', 'Un harnais parmi claude-code, codex et opencode.'],
-    ['--timeout-ms <ms>', 'Délai maximal de la recherche, 15 000 ms par défaut.'],
+    ['--executor <id>', 'help.option.modelsExecutor'],
+    ['--timeout-ms <ms>', 'help.option.modelsTimeout'],
   ];
-  if (command === 'runs') options = [journalOption, ['--limit <n>', 'Nombre maximal de runs récents. 15 par défaut.']];
-  if (options.length) lines.push(heading(paint, 'Options'), optionRows(paint, options), '');
+  if (command === 'runs') options = [journalOption, ['--limit <n>', 'help.option.limit']];
+  if (options.length) lines.push(heading(paint, t('help.options', {}, locale)), optionRows(paint, options, locale), '');
   const streams = run || command === 'demo' || command === 'builder';
-  const format = [streams ? '--format human|json|ndjson' : '--format human|json',
-    'Vue terminal ou sortie machine. JSON par défaut quand stdout est redirigé.'];
+  const format: Option = [streams ? '--format human|json|ndjson' : '--format human|json', 'help.format'];
   const formats = [format, ...presentation, ...(streams && command !== 'builder' ? [streaming] : [])];
-  lines.push(heading(paint, 'Sortie'), optionRows(paint, formats));
+  lines.push(heading(paint, t('help.output', {}, locale)), optionRows(paint, formats, locale));
   if (command === 'run') {
-    lines.push('', heading(paint, 'Exemples'),
+    lines.push('', heading(paint, t('help.examples', {}, locale)),
       '  dw run workflow.js',
       '  dw run workflow.js --executor opencode --model opencode/big-pickle',
       '  dw run workflow.js --simulate --events');
   }
-  if (command === 'resume') lines.push('', 'Réutilise le même harnais, les mêmes arguments et le même dossier de travail.',
-    'Pour reprendre une simulation, ajoute --simulate.');
+  if (command === 'resume') lines.push('', t('help.resumeSame', {}, locale), t('help.resumeSimulate', {}, locale));
   return lines.join('\n') + '\n';
 }
 
-function optionRows(paint: Paint, options: readonly (readonly string[])[]): string {
-  const width = Math.max(...options.map(([name = '']) => name.length)) + 3;
-  return options.map(([name = '', description = '']) => `  ${paint(name.padEnd(width), 'accent')}${description}`).join('\n');
+function optionRows(paint: Paint, options: readonly Option[], locale: Language): string {
+  const names = options.map(([name]) => localizeOptionName(name, locale));
+  const width = Math.max(...names.map((name) => name.length)) + 3;
+  return options.map(([, key], index) => `  ${paint((names[index] ?? '').padEnd(width), 'accent')}${t(key, {}, locale)}`).join('\n');
+}
+
+function localizeOptionName(name: string, locale: Language): string {
+  return name
+    .replaceAll('{directory}', t('help.meta.directory', {}, locale))
+    .replaceAll('{file}', t('help.meta.file', {}, locale))
+    .replaceAll('{tokens}', t('help.meta.tokens', {}, locale));
 }

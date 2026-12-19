@@ -191,7 +191,6 @@ export interface BuilderTurnOptions {
 /** Runs one authoring turn. Ownership of the executor transfers to this invocation. */
 export async function buildWorkflowTurn(request: BuilderRequest, executor: Executor, options: BuilderTurnOptions = {}): Promise<BuilderReply> {
   const locale = options.locale === undefined ? currentLocale() : resolveLanguage(options.locale);
-  delete process.env.DW_LANG;
   return withLocale(locale, () => buildWorkflowTurnLocalized(request, executor, options));
 }
 
