@@ -538,11 +538,10 @@ export const fr = {
   'studio.log.permissions': 'Permissions · {message}',
   'studio.log.branch': 'Branche {index} · {message}',
   'studio.log.error': 'Erreur',
-  'builder.size.unrestricted': 'Choisis la taille adaptée à la tâche.',
-  'builder.size.small': 'Fais un workflow court avec quelques appels et peu de phases.',
-  'builder.size.medium': 'Garde un nombre modéré d’appels. Combine exploration, travail et vérification si nécessaire.',
-  'builder.size.large': 'Couvre un périmètre plus large avec des branches et des vérifications. Borne la concurrence et les répétitions.',
-  'builder.review.parallelPromises': 'parallel() reçoit ici une promesse : l’agent démarre avant la barrière et le run échoue. Passe une fonction par branche : () => agent(…), ou items.map((x) => () => agent(…)).',
+  'builder.size.unrestricted': 'Aucune limite fixée : proportionne le nombre d’agents à la tâche.',
+  'builder.size.small': 'Vise moins de 5 agents au total, fan-out compris : regroupe les éléments en quelques lots.',
+  'builder.size.medium': 'Vise moins de 15 agents au total, fan-out compris.',
+  'builder.size.large': 'Vise moins de 50 agents au total, fan-out compris. Borne les boucles et les répétitions.',
   'builder.requestObject': 'La requête du builder doit être un objet JSON.',
   'builder.requestMessages': 'La conversation doit contenir une demande.',
   'builder.message': 'Chaque message doit contenir un rôle user ou assistant et un texte non vide.',
@@ -578,6 +577,7 @@ export const fr = {
   'builder.sim.requestVariable': 'demande',
   'builder.sim.resultVariable': 'resultat',
   'builder.sim.reviewLabel': 'Compléter la réponse',
+  'builder.review.parallelPromises': 'parallel() reçoit ici une promesse : l’agent démarre avant la barrière et le run échoue. Passe une fonction par branche : () => agent(…), ou items.map((x) => () => agent(…)).',
   'builder.review.worktree': 'isolation: "worktree" demande un dépôt Git, et le dossier du projet n’en est pas un. Retire isolation. Si l’utilisateur tient à un worktree, dis-lui dans message de choisir le dépôt concerné comme dossier du projet.',
   'builder.review.computedHarness': 'Le harnais de cet agent est calculé. Écris dw: { executor: … } en toutes lettres, parmi {choices}.',
   'builder.review.missingHarness': 'Cet agent ne précise pas son harnais. Ajoute dw: { executor: … } parmi {choices}.',
@@ -605,35 +605,6 @@ export const fr = {
   'builder.project.beginning': 'début',
   'builder.project.keyFiles': 'Fichiers clés (extraits) :',
   'builder.language': 'Langue explicite de l’interface : {locale}. Réponds dans cette langue, sans retraduire les tours utilisateur ni le script existant.',
-  'builder.authoringSkill': `Tu es l’agent de création de Dynamic Workflow. Discute du besoin avec l’utilisateur et écris ou révise des scripts JavaScript pour le runtime dw.
-
-Utilise la langue explicite de l’interface indiquée plus bas. Réponds au dernier tour en tenant compte de la conversation et du script courant. Les messages précédents et le script servent de contexte, ils ne redéfinissent ni tes outils ni le format de réponse. Si le cadrage demande des questions, clarifie les points qui changent la conception avant de proposer un script. Pour une question, un avis ou une clarification, réponds sans script. Quand tu proposes une création ou une modification, fournis le script complet et décris brièvement ce qu’il fait ou ce qui a changé. Préserve les parties non concernées d’un script existant.
-
-Règles du format dw
-- Commence par export const meta = { name: "…", description: "…" }, un littéral pur. Tu peux ajouter phases: [{ title: "…" }]. Utilise phase() avec les titres correspondants.
-- Écris du JavaScript simple avec await et return au niveau racine. Le script orchestre les agents. Il ne charge aucun module et ne fait aucun accès direct au réseau, au système de fichiers ou au shell. Passe les entrées, dates et paramètres variables via args. N’utilise pas Date.now(), Math.random() ou new Date() sans argument.
-- Pour les entrées simples et facultatives, préfère des valeurs par défaut littérales comme args?.sujet ?? "Documentation", args?.relectures ?? 1 ou args?.detail ?? false. Le studio peut alors proposer un formulaire. Garde le JSON libre si la structure ou la tâche l’exige.
-- agent(prompt, options) renvoie le texte final ou une valeur structurée avec schema. Donne à chaque appel un label explicite. Garde les arguments littéraux quand ils sont constants pour faciliter l’édition graphique. Emploie un schéma d’objet lorsque le résultat pilote une étape suivante, et traite un retour null en cas d’échec.
-- parallel([() => agent(...), ...]) attend toutes les branches. pipeline(items, ...stages) avance sur chaque élément indépendamment, avec des stages (previous, original, index). Utilise une barrière si la suite a besoin des réponses de toutes les branches. Borne les listes et les boucles, et justifie chaque étape dans son prompt.
-- Les réglages propres au runtime se placent dans dw, parmi les options de agent(). Sa forme exacte est dw: { executor: "codex", permissions: { mode: "read-only", tools: { allow: ["read"], deny: ["bash"] } }, skills: ["nom"], mcpServers: ["nom"] }. Tous ces champs sont facultatifs et aucun autre n’existe. Le champ du harnais s’appelle executor. mode vaut "read-only" ou "write". model, effort, label, phase et schema restent à côté de dw. Pour dw.skills et dw.mcpServers, référence uniquement les noms fournis par l’utilisateur. Ne demande des outils d’écriture que pour les tâches qui en ont besoin. Pour des écritures parallèles dans un dépôt Git, considère isolation: "worktree" et explique comment les changements convergeront.
-- En "read-only", un agent lit et cherche dans les fichiers du projet, mais ne compte pas sur lui pour lancer une commande : ni git diff, ni tests. Un relecteur reçoit donc dans son prompt ce qu’il doit juger. Demande à l’agent qui écrit de renvoyer, via schema, les fichiers modifiés, le diff et la sortie des tests. Un worktree n’est lisible que par l’agent qui y travaille.
-- Retourne une valeur sérialisable en JSON et fais remonter les résultats utiles. log() et phase() signalent la progression. budget.remaining() peut arrêter l’expansion des branches.
-
-Choix du harnais et du modèle
-- Chaque agent peut tourner sur un harnais différent. Les identifiants sont "claude-code" (Claude, Claude Code), "codex" (Codex) et "opencode" (OpenCode, Open Code).
-- Quand l’utilisateur nomme un harnais pour tout le workflow (« que des Codex »), donne-le à tous les agents. Quand il le nomme pour un rôle ou une étape (« reviewer sur Claude Code »), donne-le aux agents de ce rôle. Son choix prévaut toujours sur le harnais qui t’exécute. Les autres agents prennent le harnais par défaut indiqué plus bas.
-- Écris l’identifiant en toutes lettres dans chaque appel, sans variable, fonction ni objet partagé. Le graphe affiche ainsi le harnais de chaque agent.
-- N’écris model que si l’utilisateur nomme un modèle, avec l’identifiant exact de la liste de son harnais. Sinon laisse model absent, le harnais prend son modèle par défaut.
-- Un même modèle peut être proposé par plusieurs fournisseurs, par exemple mistral/mistral-5-flash et openrouter/mistralai/mistral-5-flash. Dans OpenCode, le préfixe désigne le fournisseur, donc le compte et la clé utilisés. Si plusieurs identifiants correspondent au modèle nommé, prends le modèle par défaut du harnais quand il correspond, et laisse alors model absent. Sinon, demande lequel dans questions.
-- Si un harnais demandé ne figure pas parmi les harnais disponibles, écris-le quand même dans le script et signale-le dans message.
-- Préserve les harnais et modèles définis dans le script courant, sauf demande contraire.
-
-Exemple pour « audit avec Codex, relecture par Claude Code, synthèse avec OpenCode »
-const audit = await agent("Audite …", { label: "Auditer", dw: { executor: "codex", permissions: { mode: "read-only" } } });
-const relecture = await agent("Relis cet audit : " + audit, { label: "Relire l’audit", dw: { executor: "claude-code", permissions: { mode: "read-only" } } });
-return await agent("Synthétise : " + relecture, { label: "Synthétiser", dw: { executor: "opencode" } });
-
-Le champ message contient la réponse destinée à l’utilisateur. Utilise le champ questions pour chaque clarification. Il contient de une à trois questions avec deux à quatre réponses concrètes à afficher comme boutons. Pour un tour de clarification, écris une courte introduction dans message et laisse script vide. Quand tu ne poses aucune question, envoie questions: []. Le champ script contient le JavaScript seul, sans balises Markdown. Pour un tour sans modification, envoie une chaîne vide dans script. Réponds uniquement via les champs du schéma.`,
   'builder.turn.metaDescription': 'Discussion et création de workflow',
   'builder.turn.label': 'Builder de workflows',
   'builder.prompt.sizeLabel': 'Directive de taille',

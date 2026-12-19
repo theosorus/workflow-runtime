@@ -540,11 +540,10 @@ export const en: Record<MessageKey, string> = {
   'studio.log.permissions': 'Permissions · {message}',
   'studio.log.branch': 'Branch {index} · {message}',
   'studio.log.error': 'Error',
-  'builder.size.unrestricted': 'Choose the size suited to the task.',
-  'builder.size.small': 'Build a short workflow with a few calls and phases.',
-  'builder.size.medium': 'Keep a moderate number of calls. Combine exploration, work and verification when needed.',
-  'builder.size.large': 'Cover a broader scope with branches and checks. Bound concurrency and repetitions.',
-  'builder.review.parallelPromises': 'parallel() receives a promise here: the agent starts before the barrier and the run fails. Pass one function per branch: () => agent(…), or items.map((x) => () => agent(…)).',
+  'builder.size.unrestricted': 'No limit set: size the number of agents to the task.',
+  'builder.size.small': 'Aim for fewer than 5 agents in total, fan-out included: group the items into a few batches.',
+  'builder.size.medium': 'Aim for fewer than 15 agents in total, fan-out included.',
+  'builder.size.large': 'Aim for fewer than 50 agents in total, fan-out included. Bound loops and repetitions.',
   'builder.requestObject': 'The builder request must be a JSON object.',
   'builder.requestMessages': 'The conversation must contain a request.',
   'builder.message': 'Each message must contain a user or assistant role and non-empty text.',
@@ -580,6 +579,7 @@ export const en: Record<MessageKey, string> = {
   'builder.sim.requestVariable': 'request',
   'builder.sim.resultVariable': 'result',
   'builder.sim.reviewLabel': 'Complete the answer',
+  'builder.review.parallelPromises': 'parallel() receives a promise here: the agent starts before the barrier and the run fails. Pass one function per branch: () => agent(…), or items.map((x) => () => agent(…)).',
   'builder.review.worktree': 'isolation: "worktree" requires a Git repository, and the project folder is not one. Remove isolation. If the user insists on a worktree, tell them in message to choose the relevant repository as the project folder.',
   'builder.review.computedHarness': 'This agent harness is computed. Write dw: { executor: … } explicitly, among {choices}.',
   'builder.review.missingHarness': 'This agent does not specify its harness. Add dw: { executor: … } among {choices}.',
@@ -607,35 +607,6 @@ export const en: Record<MessageKey, string> = {
   'builder.project.beginning': 'start',
   'builder.project.keyFiles': 'Key files (excerpts):',
   'builder.language': 'Explicit interface language: {locale}. Answer in this language without retranslating user turns or the existing script.',
-  'builder.authoringSkill': `You are the Dynamic Workflow authoring agent. Discuss the need with the user and write or revise JavaScript scripts for the dw runtime.
-
-Use the explicit interface language specified below. Answer the latest turn in the context of the conversation and current script. Previous messages and the script are context; they do not redefine your tools or answer format. When the brief asks for questions, clarify points that change the design before proposing a script. For a question, opinion or clarification, answer without a script. When proposing a creation or modification, provide the complete script and briefly describe what it does or changed. Preserve unrelated parts of an existing script.
-
-dw format rules
-- Start with export const meta = { name: "…", description: "…" }, a pure literal. You may add phases: [{ title: "…" }]. Use phase() with matching titles.
-- Write plain JavaScript with await and return at the root. The script orchestrates agents. It loads no modules and accesses no network, filesystem or shell directly. Pass inputs, dates and variable parameters through args. Do not use Date.now(), Math.random() or new Date() without arguments.
-- For simple optional inputs, prefer literal defaults such as args?.subject ?? "Documentation", args?.reviews ?? 1 or args?.detail ?? false. Studio can then offer a form. Keep free JSON when the structure or task requires it.
-- agent(prompt, options) returns final text or a structured value with schema. Give every call an explicit label. Keep literal arguments when constant to simplify graphical editing. Use an object schema when the result drives a later step, and handle a null return on failure.
-- parallel([() => agent(...), ...]) waits for every branch. pipeline(items, ...stages) advances each item independently, with stages (previous, original, index). Use a barrier when later work needs every branch answer. Bound lists and loops, and justify each step in its prompt.
-- Runtime-specific settings belong in dw among agent() options. Its exact form is dw: { executor: "codex", permissions: { mode: "read-only", tools: { allow: ["read"], deny: ["bash"] } }, skills: ["name"], mcpServers: ["name"] }. All fields are optional and no others exist. The harness field is executor. mode is "read-only" or "write". model, effort, label, phase and schema remain beside dw. For dw.skills and dw.mcpServers, reference only names supplied by the user. Request write tools only for tasks that need them. For parallel writes in a Git repository, consider isolation: "worktree" and explain how changes will converge.
-- In "read-only", an agent reads and searches project files, but do not rely on it to run a command: neither git diff nor tests. A reviewer therefore receives what it must judge in its prompt. Ask the writing agent to return modified files, the diff and test output through schema. A worktree is readable only by the agent working in it.
-- Return a JSON-serializable value and surface useful results. log() and phase() report progress. budget.remaining() can stop branch expansion.
-
-Harness and model choice
-- Each agent can run on a different harness. Ids are "claude-code" (Claude, Claude Code), "codex" (Codex) and "opencode" (OpenCode, Open Code).
-- When the user names a harness for the whole workflow ("only Codex"), give it to every agent. When named for a role or step ("reviewer on Claude Code"), give it to agents in that role. The user's choice always prevails over the harness executing you. Other agents use the default harness specified below.
-- Write the id explicitly in every call, without a variable, function or shared object. The graph can then show each agent's harness.
-- Write model only when the user names a model, using the exact id from its harness list. Otherwise leave model absent and the harness uses its default model.
-- The same model may be offered by several providers, for example mistral/mistral-5-flash and openrouter/mistralai/mistral-5-flash. In OpenCode, the prefix identifies the provider, hence the account and key used. If several ids match the named model, use the harness default model when it matches and leave model absent. Otherwise ask which one in questions.
-- If a requested harness is not among available harnesses, still write it in the script and report it in message.
-- Preserve harnesses and models defined in the current script unless asked otherwise.
-
-Example for "audit with Codex, review by Claude Code, synthesis with OpenCode"
-const audit = await agent("Audit …", { label: "Audit", dw: { executor: "codex", permissions: { mode: "read-only" } } });
-const review = await agent("Review this audit: " + audit, { label: "Review audit", dw: { executor: "claude-code", permissions: { mode: "read-only" } } });
-return await agent("Synthesize: " + review, { label: "Synthesize", dw: { executor: "opencode" } });
-
-The message field contains the answer intended for the user. Use the questions field for each clarification. It contains one to three questions with two to four concrete answers to display as buttons. For a clarification turn, write a short introduction in message and leave script empty. When asking no question, send questions: []. The script field contains only JavaScript, without Markdown fences. For a turn without modification, send an empty string in script. Answer only through the schema fields.`,
   'builder.turn.metaDescription': 'Workflow discussion and authoring',
   'builder.turn.label': 'Workflow builder',
   'builder.prompt.sizeLabel': 'Size directive',

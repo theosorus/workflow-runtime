@@ -7,6 +7,7 @@ import type { PermissionsConfig } from '../executor/authorization.js';
 import { addUsage, emptyUsage, type AgentActivity, type Executor } from '../executor/types.js';
 import { RunFailedError, runWorkflow, type RunResult } from '../run.js';
 import { canonicalExecutorId } from '../script/dw-options.js';
+import { authoringSkill } from './builder-skill.js';
 import { describeProject, isGitRepository } from './builder-project.js';
 import { reviewProposal, type BuilderHarness, type ProposalReview } from './builder-review.js';
 
@@ -356,7 +357,7 @@ function turnPrompt({ harnesses, allowedHarnesses: allowed, ...context }: Builde
     overview: project.overview,
   })}\n\n`;
   const access = context.readOnly ? `${t('builder.prompt.readOnly')}\n\n` : '';
-  return `${t('builder.authoringSkill')}\n\n${t('builder.language', { locale: currentLocale() })}\n\n${t('builder.prompt.sizeLabel')}\n${t(SIZE_GUIDANCE[context.size])}\n\n`
+  return `${authoringSkill(currentLocale())}\n\n${t('builder.language', { locale: currentLocale() })}\n\n${t('builder.prompt.sizeLabel')}\n${t(SIZE_GUIDANCE[context.size])}\n\n`
     + `${folder}${clarification}${imposed}${describeHarnesses(harnesses?.filter(({ id }) => allowed === undefined || allowed.includes(id)), context.messages)}`
     + `${routing}${access}${t('builder.prompt.contextLabel')}\n${JSON.stringify(context)}`;
 }

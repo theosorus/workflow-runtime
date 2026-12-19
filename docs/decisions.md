@@ -140,6 +140,17 @@ La langue est une donnée de présentation : elle n’entre dans aucun hash, pla
 
 Raison : permettre une bascule immédiate côté client sans casser les anciens clients, les scripts, les journaux ni le déterminisme D2/D11/D15.
 
+## D24. Le Builder conçoit selon des principes explicites, mesurés sur un banc d’essai
+
+2026-12-18.
+
+- La compétence du Builder (`src/cli/builder-skill.ts`, en français et en anglais) enseigne la conception, plus seulement le format : quand un workflow est utile et à quelle taille, cinq questions avant d’écrire (éléments, contrat commun, forme, vérification, retour), les formes canoniques avec du code, la consigne complète de chaque agent, la circulation de données compactes sous schema, les écrivains à périmètres disjoints avec un seul propriétaire par fichier partagé, la commande qui réussit comme porte de sortie, les boucles bornées, et une relecture finale du script. Les sources sont dans `docs/prior-art/builder-etat-de-l-art.md`.
+- Elle quitte le catalogue de messages : ses exemples de code contiennent des accolades, que l’interpolation du catalogue prendrait pour des paramètres.
+- Les directives de taille suivent celles de Claude Code : moins de 5, 15 ou 50 agents au total, fan-out compris.
+- `scripts/eval-builder.ts` mesure le Builder sur onze demandes réalistes (`scripts/builder-evals.json`) par `dw builder`. Toute modification de la compétence se mesure avant et après. Avec Mistral 5 Flash sur OpenCode : 31 contrôles sur 36 et 7 cas complets sur 11 avec l’ancien prompt, 36 sur 36 et 11 sur 11 avec celui-ci.
+
+Raison : le run de traduction du 2026-12-18 confiait la moitié d’un chantier d’une centaine de fichiers à chacun de deux agents. Chaque petite modification coûtait un appel au modèle avec 200 000 à 350 000 jetons de contexte, et le run a duré plus d’une heure. Le prompt précédent ne disait rien du découpage, et son exemple faisait passer du texte libre d’un agent à l’autre.
+
 ## Reporté
 
 - R1. Decision model (savoir si un workflow est pertinent pour une tâche) : second temps.
