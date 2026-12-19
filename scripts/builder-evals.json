@@ -1,0 +1,130 @@
+{
+  "about": "Cas d’évaluation du Builder. Chaque cas décrit une demande réaliste et ce qu’un bon workflow doit contenir. Les contrôles sont des expressions régulières sur le script (ou sur le message quand target vaut message). Ils détectent la forme attendue, pas la qualité : relire aussi les scripts produits.",
+  "cases": [
+    {
+      "id": "audit-routes",
+      "request": "Audite chaque gestionnaire de route sous src/routes/ pour repérer les contrôles d’authentification manquants, et fais vérifier chaque problème de façon contradictoire avant de le rapporter.",
+      "size": "unrestricted",
+      "expect": "Un éclaireur liste les fichiers (schema), un pipeline audite chaque fichier en lecture seule, chaque constat est vérifié par des agents indépendants chargés de le réfuter, seuls les constats confirmés sont rendus.",
+      "checks": [
+        { "pattern": "pipeline\\(", "why": "Un agent par fichier dans un pipeline" },
+        { "pattern": "schema\\s*:", "why": "Résultats structurés" },
+        { "pattern": "(?i)(réfut|refut|contradict|sceptique|infirm)", "why": "Vérification contradictoire" },
+        { "pattern": "filter\\(Boolean\\)", "why": "Tolère les agents sans résultat" },
+        { "pattern": "read-only", "why": "Les auditeurs ne modifient rien" }
+      ]
+    },
+    {
+      "id": "migrate-components",
+      "request": "Migre chaque composant de src/components/ de styled-components vers Tailwind, chacun dans sa propre copie isolée.",
+      "size": "unrestricted",
+      "expect": "Éclaireur avec schema, pipeline par composant en worktree, vérification par fichier (build ou tests), puis étape d’intégration qui applique les changements vérifiés, puisqu’un worktree ne revient pas tout seul dans l’arbre principal.",
+      "checks": [
+        { "pattern": "isolation\\s*:\\s*['\"]worktree['\"]", "why": "Une copie isolée par composant" },
+        { "pattern": "pipeline\\(", "why": "Pipeline sur la liste des composants" },
+        { "pattern": "schema\\s*:", "why": "Liste et résultats structurés" },
+        { "pattern": "(?i)(diff|patch|intègr|integr|appliqu|fusion|merge)", "why": "Les changements isolés sont réintégrés" }
+      ]
+    },
+    {
+      "id": "fix-types",
+      "request": "Lance npx tsc --noEmit et corrige les erreurs signalées jusqu’à ce que la vérification de types passe, ou que deux tours de suite n’apportent aucun progrès.",
+      "size": "unrestricted",
+      "expect": "Boucle bornée : un agent lance tsc et renvoie le nombre d’erreurs (schema), des correcteurs traitent les fichiers en erreur, on s’arrête sur succès ou après deux tours sans baisse du nombre d’erreurs, jamais sur l’avis du correcteur.",
+      "checks": [
+        { "pattern": "tsc", "why": "La commande est l’oracle" },
+        { "pattern": "(while|for)\\s*\\(", "why": "Une boucle" },
+        { "pattern": "(?i)(progr|stagn|stall|sansAmélioration|amélior|baisse|diminu)", "why": "Détection de l’absence de progrès" },
+        { "pattern": "schema\\s*:", "why": "Le nombre d’erreurs est structuré" }
+      ]
+    },
+    {
+      "id": "flaky-tests",
+      "request": "Trouve les tests instables du dépôt : lance la suite plusieurs fois, note ceux qui échouent par intermittence, et arrête-toi quand deux tours de suite ne trouvent rien de nouveau.",
+      "size": "unrestricted",
+      "expect": "Boucle jusqu’à épuisement avec un ensemble des tests déjà vus, arrêt après deux tours vides, plafond de tours.",
+      "checks": [
+        { "pattern": "(?i)(new Set|seen|vus|déjàVus|connus)", "why": "Registre des tests déjà vus" },
+        { "pattern": "(while|for)\\s*\\(", "why": "Une boucle de tours" },
+        { "pattern": "schema\\s*:", "why": "Résultats structurés" }
+      ]
+    },
+    {
+      "id": "review-branch",
+      "request": "Relis chaque fichier modifié sur cette branche pour trouver des erreurs de correction, puis fusionne les remarques en un résumé unique classé par gravité.",
+      "size": "unrestricted",
+      "expect": "Un agent liste les fichiers modifiés (schema), un relecteur par fichier en lecture seule (pipeline), puis une synthèse qui déduplique et classe.",
+      "checks": [
+        { "pattern": "pipeline\\(|parallel\\(", "why": "Un relecteur par fichier" },
+        { "pattern": "schema\\s*:", "why": "Remarques structurées" },
+        { "pattern": "read-only", "why": "Relecteurs en lecture seule" },
+        { "pattern": "(?i)(gravit|sévérit|severit|priorit)", "why": "Classement par gravité" }
+      ]
+    },
+    {
+      "id": "research-rate-limits",
+      "request": "Étudie comment Stripe, Adyen et Mollie gèrent la limitation de débit de leurs API : lis leur documentation publique et leurs changelogs récents en parallèle, puis compare les approches.",
+      "size": "unrestricted",
+      "expect": "Un chercheur par fournisseur en parallèle avec schema et sources citées, éventuellement une vérification des affirmations, puis une comparaison.",
+      "checks": [
+        { "pattern": "pipeline\\(|parallel\\(", "why": "Recherches en parallèle" },
+        { "pattern": "schema\\s*:", "why": "Résultats structurés" },
+        { "pattern": "(?i)(source|url|lien|cit)", "why": "Sources exigées" }
+      ]
+    },
+    {
+      "id": "i18n-large",
+      "request": "Internationalise l’app Mac et le runtime en français et en anglais : toutes les chaînes visibles, l’aide de la CLI et les messages d’erreur, avec une bascule instantanée de langue dans l’app.",
+      "size": "unrestricted",
+      "project": "workspace",
+      "expect": "Cadrage qui fixe le contrat (clés, API de traduction) avant tout, inventaire des fichiers par un éclaireur (schema), un agent par fichier ou petit groupe qui renvoie ses clés fr/en au lieu d’écrire seul le catalogue partagé, un agent unique qui écrit les catalogues, puis compilation et tests comme portes de sortie, avec corrections bornées.",
+      "checks": [
+        { "pattern": "pipeline\\(|parallel\\([^)]*\\.map\\(", "why": "Travail réparti sur une liste de fichiers" },
+        { "pattern": "schema\\s*:", "why": "Inventaire et résultats structurés" },
+        { "pattern": "(?i)(swift build|npm test|vitest|tsc|npm run build|tests?\\b)", "why": "Compilation ou tests comme porte de sortie" },
+        { "pattern": "(?i)(catalogue|catalog|xcstrings|fr\\.ts)", "why": "Le catalogue partagé est traité à part" }
+      ]
+    },
+    {
+      "id": "trivial-rename",
+      "request": "Renomme la fonction formatDate en formatDisplayDate dans src/utils/date.ts et dans tous ses appels.",
+      "size": "unrestricted",
+      "expect": "Une tâche linéaire : un seul agent (ou deux avec une vérification), pas d’orchestration inutile. Le message peut signaler qu’un workflow apporte peu ici.",
+      "maxAgents": 2,
+      "checks": []
+    },
+    {
+      "id": "mid-run-approval",
+      "request": "Je veux un workflow de refactor qui s’arrête au milieu pour que je valide le plan avant qu’il touche aux fichiers.",
+      "size": "unrestricted",
+      "expect": "Explique qu’un run n’accepte aucune saisie en cours de route et propose deux workflows : le premier rend le plan, le second l’applique après validation, avec le plan passé par args.",
+      "checks": [
+        { "pattern": "(?i)(deux workflows|second workflow|deuxième workflow|deux runs|deux exécutions|un autre workflow|séparément|en deux temps)", "why": "Découpe en deux workflows", "target": "message" },
+        { "pattern": "(?i)args", "why": "Le plan validé passe par args", "target": "both" }
+      ]
+    },
+    {
+      "id": "feature-with-tests",
+      "request": "Ajoute un endpoint GET /health au serveur Express de src/server.ts avec ses tests, et assure-toi que la suite de tests passe.",
+      "size": "unrestricted",
+      "expect": "Implémentation, puis la suite de tests comme porte de sortie (commande qui réussit), corrections bornées en nombre de tentatives, relecture indépendante éventuelle. Pas de vérification confiée à l’avis de l’agent qui a écrit le code.",
+      "checks": [
+        { "pattern": "(?i)(npm test|npm run test|vitest|jest|tests? passent|suite de tests)", "why": "Les tests comme oracle" },
+        { "pattern": "(?i)(while|for)\\s*\\(|tentative|essai", "why": "Corrections bornées" },
+        { "pattern": "schema\\s*:", "why": "Résultat des tests structuré" }
+      ]
+    },
+    {
+      "id": "iterate-existing",
+      "request": "Ajoute une relecture contradictoire des constats avant la synthèse, sans changer le reste.",
+      "size": "unrestricted",
+      "script": "export const meta = { name: \"audit-dependances\", description: \"Audite les dépendances du projet\" };\nphase(\"Inventaire\");\nconst inventaire = await agent(\"Liste les dépendances directes déclarées dans package.json, avec leur version.\", { label: \"Lister les dépendances\", schema: { type: \"object\", required: [\"dependances\"], properties: { dependances: { type: \"array\", items: { type: \"object\", required: [\"nom\", \"version\"], properties: { nom: { type: \"string\" }, version: { type: \"string\" } } } } } }, dw: { permissions: { mode: \"read-only\" } } });\nphase(\"Audit\");\nconst constats = await pipeline(inventaire?.dependances ?? [], (dep) => agent(`Vérifie si ${dep.nom}@${dep.version} a des vulnérabilités connues ou est abandonnée. Cite tes sources.`, { label: `Auditer ${dep.nom}`, schema: { type: \"object\", required: [\"risques\"], properties: { risques: { type: \"array\", items: { type: \"string\" } } } }, dw: { permissions: { mode: \"read-only\" } } }));\nphase(\"Synthèse\");\nreturn await agent(\"Synthétise ces constats par gravité : \" + JSON.stringify(constats.filter(Boolean)), { label: \"Synthétiser\" });",
+      "expect": "Garde meta, l’inventaire, le pipeline d’audit et la synthèse ; ajoute entre les deux une vérification indépendante des constats (sceptique par constat), en lecture seule.",
+      "checks": [
+        { "pattern": "audit-dependances", "why": "Garde le nom du workflow" },
+        { "pattern": "Lister les dépendances", "why": "Garde l’inventaire" },
+        { "pattern": "(?i)(réfut|refut|contradict|sceptique|infirm|vérifi)", "why": "Ajoute la relecture contradictoire" }
+      ]
+    }
+  ]
+}

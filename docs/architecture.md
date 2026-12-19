@@ -35,7 +35,7 @@ Le script ne voit que des objets de son propre royaume `node:vm`. Tout le reste 
 | `src/i18n/` | Langue courante, catalogues typés fr/en, pluriels et descripteurs localisés additifs. Contrat public : [i18n.md](i18n.md), décision D23. |
 | `src/run.ts` | API publique `runWorkflow()`. |
 | `src/cli.ts`, `src/cli/` | Commande `dw` (`run`, `resume`, `runs`, `inspect`, `check`, `graph`, `init`, `demo`, `studio`), vues humaines, sortie JSON et NDJSON, Studio plein écran. Usage : README. |
-| `scripts/` | Essais réels contre les harnais installés (`smoke-*.ts`), lancés sur `dist/` après `npm run build`. Pas des tests : ils dépensent des jetons. |
+| `scripts/` | Essais réels contre les harnais installés (`smoke-*.ts`) et banc d’essai du Builder (`eval-builder.ts`, cas dans `builder-evals.json`), lancés sur `dist/` après `npm run build`. Pas des tests : ils dépensent des jetons. |
 
 ## Langue et diagnostics
 
