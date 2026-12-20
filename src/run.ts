@@ -26,6 +26,7 @@ import { Scope } from './runtime/scope.js';
 import { executeWorkflow, ScriptRuntimeError } from './runtime/workflow.js';
 import { gitHead } from './runtime/worktree.js';
 import { loadScript, loadScriptFile, type LoadedScript } from './script/load.js';
+import type { RunTraceHooks } from './telemetry/run-trace.js';
 
 /** As in Claude Code: a run has no time limit, an agent that falls silent is restarted (stallMs). */
 export const DEFAULT_STALL_MS = 20 * 60 * 1000;
@@ -73,6 +74,11 @@ export interface RunWorkflowOptions {
   /** Optional non-secret version of the input snapshot or the harness profile for cache invalidation. */
   resumeContext?: string;
   onEvent?: RunEventListener;
+  /**
+   * Builds the run's trace (D25): gets every event, before onEvent, and each
+   * agent attempt. A failing hook never changes the run.
+   */
+  trace?: RunTraceHooks;
   signal?: AbortSignal;
   /** Maximum script execution time before cancellation is requested. Default: none. */
   timeoutMs?: number;
@@ -173,6 +179,8 @@ async function runWorkflowLocalized(options: RunWorkflowOptions, locale: Languag
   const args = toHostArgs(options.args);
   const planKey = contextKey === undefined ? undefined : fingerprintPlan(settings, args);
   const run = new RunContext(settings);
+  const { trace } = options;
+  if (trace) run.events.on((event) => trace.onEvent(event));
   if (options.onEvent) run.events.on(options.onEvent);
 
   // Takes the journal lock and reads what a resume can reuse. A refusal
@@ -351,6 +359,7 @@ function resolveSettings(options: RunWorkflowOptions, locale: Language): RunSett
     cwd: resolve(options.cwd ?? process.cwd()),
     workflows,
     ...(options.knownExecutors === undefined ? {} : { knownExecutors: options.knownExecutors }),
+    ...(options.trace === undefined ? {} : { trace: options.trace }),
   };
 }
 

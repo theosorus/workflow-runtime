@@ -7,6 +7,7 @@ import type { Authorizer, PermissionsConfig } from '../executor/authorization.js
 import type { ExecutorRegistry } from '../executor/registry.js';
 import { emptyUsage, type Usage } from '../executor/types.js';
 import type { JournalEntryRef, Journal, JournalRunProbe, JournalScriptDependency, RerunInfo } from '../journal/types.js';
+import type { RunTraceHooks } from '../telemetry/run-trace.js';
 import { ScopeTracker, type Scope } from './scope.js';
 import { Semaphore } from './semaphore.js';
 import { WorktreeManager } from './worktree.js';
@@ -92,6 +93,8 @@ export interface RunSettings {
   workflows: Record<string, WorkflowSource>;
   /** Executor ids a literal dw.executor may name in a child workflow. */
   knownExecutors?: readonly string[];
+  /** Receives the run's events and attempts to build its trace (D25). */
+  trace?: RunTraceHooks;
 }
 
 /**
@@ -116,6 +119,7 @@ export class RunContext {
   readonly cwd: string;
   readonly workflows: Record<string, WorkflowSource>;
   readonly knownExecutors: readonly string[] | undefined;
+  readonly trace: RunTraceHooks | undefined;
 
   agentCount = 0;
   /** Issue order of agent calls, cached and live. */
@@ -158,6 +162,7 @@ export class RunContext {
     this.worktrees = new WorktreeManager(settings.worktreeRevision);
     this.workflows = settings.workflows;
     this.knownExecutors = settings.knownExecutors;
+    this.trace = settings.trace;
     this.fatal = new Promise<never>((_, reject) => {
       this.rejectFatal = reject;
     });

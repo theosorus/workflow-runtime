@@ -28,7 +28,7 @@ Le runtime vérifie les capacités avant de lancer le run : un script qui demand
 
 ### Q5. Protocole d'événements
 
-Consommé par l'app, par le budget, et plus tard par la comparaison et les juges. Proposition : regarder les conventions sémantiques OpenTelemetry pour la GenAI avant d'inventer un schéma, pour que les traces puissent s'afficher dans des outils existants (Langfuse, Phoenix). À vérifier.
+Consommé par l'app, par le budget, et plus tard par la comparaison et les juges. L'affichage dans des outils existants est tranché par D25 : le runtime envoie en plus des traces OpenTelemetry (conventions OpenInference). Reste ouvert : faut-il aligner le flux NDJSON lui-même sur ces conventions.
 
 ### Q6. Sandbox des scripts
 

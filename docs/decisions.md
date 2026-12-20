@@ -151,6 +151,20 @@ Raison : permettre une bascule immédiate côté client sans casser les anciens 
 
 Raison : le run de traduction du 2026-12-18 confiait la moitié d’un chantier d’une centaine de fichiers à chacun de deux agents. Chaque petite modification coûtait un appel au modèle avec 200 000 à 350 000 jetons de contexte, et le run a duré plus d’une heure. Le prompt précédent ne disait rien du découpage, et son exemple faisait passer du texte libre d’un agent à l’autre.
 
+## D25. Traces OpenTelemetry, envoyées par le runtime vers Phoenix
+
+2026-12-20. Quand `DW_TRACES_ENDPOINT` donne l’adresse d’un récepteur OTLP/HTTP (par exemple Phoenix sur `http://127.0.0.1:6006`), `dw run`, `dw resume` et `dw builder` envoient la trace de chaque run et de chaque tour du Builder. Sans la variable, rien ne change. Les simulations ne sont pas tracées.
+
+- Une trace par exécution. La racine est le run (CHAIN : arguments en entrée, résultat en sortie), puis ses phases (CHAIN), puis chaque appel d’agent (AGENT : prompt, réponse, harnais, modèle, usage et coût réel dans `dw.usage.*`). Un tour du Builder est la racine de ses appels. `session.id` vaut l’id du run, partagé par ses reprises, ou `DW_TRACES_SESSION` pour le Builder (l’app y met l’id de la conversation).
+- Pour Claude Code, l’adaptateur donne à chaque tentative `TRACEPARENT` et les variables OpenTelemetry de Claude Code (traces en bêta, prompts et détails d’outils inclus, métriques et logs laissés coupés sauf réglage de l’utilisateur). Ses spans `claude_code.interaction`, `llm_request` et `tool` se rangent sous l’agent. Vérifié avec Claude Code 2.1.353 par le SDK et par `claude -p`. Source : https://code.claude.com/docs/en/monitoring-usage, lue le 2026-12-19.
+- Pour les harnais qui n’exportent rien (OpenCode, Codex, la capacité `nativeTraces` absente), le runtime ajoute un span LLM par tentative, qui porte les jetons, et un span TOOL par appel d’outil tiré de l’activité. Phoenix ne compte les jetons que sur les spans LLM : chaque jeton est compté une fois.
+- Attributs : conventions OpenInference (`openinference.span.kind`, `input.value`, `llm.token_count.*`, `session.id`, `metadata`), lues le 2026-12-19 dans le dépôt Arize-ai/openinference. Langfuse les accepte aussi. Le projet Phoenix vient de l’attribut de ressource `openinference.project.name` : `dynamic-workflow` et `dynamic-workflow-builder`.
+- Encodage protobuf écrit à la main (`src/telemetry/otlp.ts`, d’après opentelemetry-proto), sans dépendance : Phoenix refuse le JSON sur HTTP (415), et les spans se déduisent des événements, sans besoin du contexte du SDK OpenTelemetry.
+- Les spans d’agent partent à leur fin, par lots d’une seconde. Le run et ses phases partent à la fin du run. Un récepteur absent est signalé une fois sur stderr et ne change jamais le run. La fermeture attend 3 secondes au plus.
+- Phoenix calcule son propre coût d’après sa table de prix et ignore `llm.cost.*` (vérifié) : le coût réel du harnais est dans `dw.usage.cost_usd`.
+
+Raison : l’utilisateur veut relire tous ses appels, Builder compris, dans un outil gratuit. Phoenix tourne en local, sans limite d’usage, en un seul processus ; Langfuse auto-hébergé demande sept conteneurs et 16 Go de mémoire conseillés. Les traces restent sur la machine, et l’export standard permet de changer de récepteur en changeant l’adresse. Répond à Q5 pour l’affichage dans des outils existants.
+
 ## Reporté
 
 - R1. Decision model (savoir si un workflow est pertinent pour une tâche) : second temps.

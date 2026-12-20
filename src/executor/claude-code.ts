@@ -27,6 +27,7 @@ import {
   type AgentPermissions,
   type AgentRequest,
   type AgentResult,
+  type AttemptTrace,
   type CallPlan,
   type CallPlanInput,
   type Executor,
@@ -82,6 +83,8 @@ export const CLAUDE_CODE_CAPABILITIES: ExecutorCapabilities = {
   skills: false,
   // Options.agent: the agent definition (settings or plugins) runs the session.
   agentType: true,
+  // OpenTelemetry spans nested under TRACEPARENT (claudeTraceEnvironment).
+  nativeTraces: true,
 };
 
 /** Native names of the abstract tools. null: Claude Code has no such tool. */
@@ -305,8 +308,8 @@ export class ClaudeCodeExecutor implements Executor {
       ...(typeof request.effort === 'string' ? { effort: request.effort } : {}),
       ...(request.schema === undefined ? {} : { outputFormat: { type: 'json_schema', schema: request.schema } }),
       ...(request.agentType === undefined ? {} : { agent: request.agentType }),
-      ...(this.options.env === undefined && Object.keys(mcpEnv).length === 0 && process.env.DW_LANG === undefined
-        ? {} : { env: mergeEnv({ ...this.options.env, ...mcpEnv }) }),
+      ...(this.options.env === undefined && Object.keys(mcpEnv).length === 0 && process.env.DW_LANG === undefined && ctx.trace === undefined
+        ? {} : { env: mergeEnv({ ...this.options.env, ...mcpEnv, ...(ctx.trace === undefined ? {} : claudeTraceEnvironment(ctx.trace)) }) }),
       ...(this.options.pathToClaudeCodeExecutable === undefined ? {} : { pathToClaudeCodeExecutable: this.options.pathToClaudeCodeExecutable }),
       ...(this.options.settingSources === undefined ? {} : { settingSources: this.options.settingSources }),
       ...(this.options.maxTurns === undefined ? {} : { maxTurns: this.options.maxTurns }),
@@ -385,6 +388,34 @@ async function exitWithin(exited: Promise<void>, ms: number): Promise<boolean> {
   } finally {
     timer.abort();
   }
+}
+
+/**
+ * Makes Claude Code export its spans (beta) under the agent's span, with
+ * prompts and tool details: the receiver is the user's own (D25). Source:
+ * https://code.claude.com/docs/en/monitoring-usage, read on 2026-12-19. In
+ * `-p` and Agent SDK sessions, the interaction span becomes a child of
+ * TRACEPARENT; checked with Claude Code 2.1.353. Metrics and logs stay off
+ * unless the user configured them.
+ */
+export function claudeTraceEnvironment(trace: AttemptTrace, env: Record<string, string | undefined> = process.env): Record<string, string> {
+  const resource = Object.entries(trace.resource).map(([key, value]) => `${key}=${encodeURIComponent(value)}`);
+  const existing = env['OTEL_RESOURCE_ATTRIBUTES']?.trim();
+  return {
+    CLAUDE_CODE_ENABLE_TELEMETRY: '1',
+    CLAUDE_CODE_ENHANCED_TELEMETRY_BETA: '1',
+    OTEL_TRACES_EXPORTER: 'otlp',
+    OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: trace.endpoint,
+    OTEL_EXPORTER_OTLP_TRACES_PROTOCOL: 'http/protobuf',
+    OTEL_TRACES_EXPORT_INTERVAL: '1000',
+    OTEL_RESOURCE_ATTRIBUTES: [existing, ...resource].filter(Boolean).join(','),
+    OTEL_LOG_USER_PROMPTS: '1',
+    OTEL_LOG_TOOL_DETAILS: '1',
+    OTEL_LOG_TOOL_CONTENT: '1',
+    TRACEPARENT: trace.traceparent,
+    ...(env['OTEL_METRICS_EXPORTER'] ? {} : { OTEL_METRICS_EXPORTER: 'none' }),
+    ...(env['OTEL_LOGS_EXPORTER'] ? {} : { OTEL_LOGS_EXPORTER: 'none' }),
+  };
 }
 
 /** The runtime's environment with `extra` laid over it; undefined removes a variable. */

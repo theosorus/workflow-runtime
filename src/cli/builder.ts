@@ -1,11 +1,13 @@
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { WorkflowError, createScriptIssue, resolveLanguage, type Diagnostic, type ScriptIssue } from '../errors.js';
+import { WorkflowError, createScriptIssue, errorInfo, resolveLanguage, type Diagnostic, type ScriptIssue } from '../errors.js';
 import { currentLocale, displayMessage, t, withLocale, type Language, type MessageParams } from '../i18n.js';
 import type { PermissionsConfig } from '../executor/authorization.js';
 import { addUsage, emptyUsage, type AgentActivity, type Executor } from '../executor/types.js';
 import { RunFailedError, runWorkflow, type RunResult } from '../run.js';
+import { RunTrace } from '../telemetry/run-trace.js';
+import { clip, json, newTraceId, OpenSpan, type Tracer } from '../telemetry/tracer.js';
 import { canonicalExecutorId } from '../script/dw-options.js';
 import { authoringSkill } from './builder-skill.js';
 import { describeProject, isGitRepository } from './builder-project.js';
@@ -187,15 +189,71 @@ export interface BuilderTurnOptions {
   onProgress?: (progress: BuilderProgress) => void;
   cwd?: string;
   locale?: Language;
+  /** Sends the turn's trace (D25). `sessionId` groups the turns of one conversation. */
+  trace?: { tracer: Tracer; sessionId?: string };
 }
 
 /** Runs one authoring turn. Ownership of the executor transfers to this invocation. */
 export async function buildWorkflowTurn(request: BuilderRequest, executor: Executor, options: BuilderTurnOptions = {}): Promise<BuilderReply> {
   const locale = options.locale === undefined ? currentLocale() : resolveLanguage(options.locale);
-  return withLocale(locale, () => buildWorkflowTurnLocalized(request, executor, options));
+  return withLocale(locale, async () => {
+    const turn = options.trace === undefined ? undefined : openTurn(request, executor.id, options, options.trace.sessionId);
+    try {
+      const reply = await buildWorkflowTurnLocalized(request, executor, options, turn);
+      if (turn) closeTurn(turn, options.trace!.tracer, { reply });
+      return reply;
+    } catch (error) {
+      if (turn) closeTurn(turn, options.trace!.tracer, { error });
+      throw error;
+    }
+  });
 }
 
-async function buildWorkflowTurnLocalized(request: BuilderRequest, executor: Executor, options: BuilderTurnOptions): Promise<BuilderReply> {
+/** Root span of a turn: the user's last message in, the reply out. Each model call is a child. */
+function openTurn(request: BuilderRequest, executorId: string, options: BuilderTurnOptions, sessionId: string | undefined): OpenSpan {
+  const last = request.messages.findLast((message) => message.role === 'user')?.content ?? '';
+  return new OpenSpan(newTraceId(), t('builder.turn.label'), Date.now(), {
+    'openinference.span.kind': 'CHAIN',
+    ...(sessionId === undefined ? {} : { 'session.id': sessionId }),
+    'input.value': clip(last),
+    'input.mime_type': 'text/plain',
+    'dw.executor': executorId,
+    metadata: json({
+      executor: executorId,
+      model: options.model,
+      size: request.size,
+      clarify: request.clarify,
+      readOnly: request.readOnly,
+      messages: request.messages.length,
+      project: options.cwd,
+      editsScript: request.script !== undefined && request.script.trim() !== '',
+      allowedHarnesses: request.allowedHarnesses,
+    }),
+  });
+}
+
+function closeTurn(turn: OpenSpan, tracer: Tracer, outcome: { reply: BuilderReply } | { error: unknown }): void {
+  try {
+    if ('reply' in outcome) {
+      const { reply } = outcome;
+      const text = json({ message: reply.message, script: reply.script, questions: reply.questions, issues: reply.issues, warnings: reply.warnings });
+      if (text !== undefined) Object.assign(turn.attributes, { 'output.value': text, 'output.mime_type': 'application/json' });
+      if (reply.model !== undefined) turn.attributes['llm.model_name'] = reply.model;
+      turn.attributes['dw.issues'] = reply.issues?.length ?? 0;
+      turn.status = { code: 'ok' };
+    } else {
+      const info = errorInfo(outcome.error);
+      const message = displayMessage(info);
+      turn.status = { code: 'error', message };
+      turn.event('exception', Date.now(), { 'exception.type': info.code ?? info.name, 'exception.message': message });
+    }
+    turn.end(tracer, Date.now());
+  } catch {
+    // A trace never changes the outcome of a turn.
+  }
+}
+
+async function buildWorkflowTurnLocalized(request: BuilderRequest, executor: Executor, options: BuilderTurnOptions, turn?: OpenSpan): Promise<BuilderReply> {
   const { model, budget, timeoutMs, signal, onProgress, cwd: project } = options;
   const cwd = project ?? await mkdtemp(join(tmpdir(), 'dw-builder-'));
   const deadline = timeoutMs === undefined ? undefined : Date.now() + timeoutMs;
@@ -207,8 +265,11 @@ async function buildWorkflowTurnLocalized(request: BuilderRequest, executor: Exe
   const ask = async (prompt: string, attempt: number): Promise<RunResult> => {
     const remaining = deadline === undefined ? undefined : Math.max(1, deadline - Date.now());
     let waiting: string | undefined;
+    const trace = turn === undefined || options.trace === undefined ? undefined
+      : new RunTrace(options.trace.tracer, { parent: turn, runSpan: false, ...(options.trace.sessionId === undefined ? {} : { sessionId: options.trace.sessionId }) });
     try {
       const run = await runWorkflow({
+        ...(trace === undefined ? {} : { trace }),
         script: turnScript(project === undefined ? [] : [...PROJECT_TOOLS]),
         args: { prompt },
         executors: [executor],
@@ -244,6 +305,8 @@ async function buildWorkflowTurnLocalized(request: BuilderRequest, executor: Exe
         }
       }
       throw error;
+    } finally {
+      trace?.finish();
     }
   };
 

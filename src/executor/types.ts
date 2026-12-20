@@ -42,6 +42,11 @@ export interface ExecutorCapabilities {
    * `agentType` before launching the agent.
    */
   agentType: boolean;
+  /**
+   * The harness exports its own spans (OTLP) under ExecutorContext.trace: the
+   * runtime then adds no model or tool span of its own for the call (D25).
+   */
+  nativeTraces?: boolean;
 }
 
 export type PermissionMode = 'read-only' | 'write';
@@ -185,6 +190,18 @@ export interface ExecutorContext {
    * AgentResult.usage at the end. Ignored once run() has returned.
    */
   onUsage(usage: Usage): void;
+  /** Present when the run exports traces (D25). A harness that can should nest its spans under it. */
+  trace?: AttemptTrace;
+}
+
+/** Trace context of one attempt. */
+export interface AttemptTrace {
+  /** W3C traceparent of the agent's span. */
+  traceparent: string;
+  /** OTLP/HTTP traces URL (…/v1/traces), protobuf encoding. */
+  endpoint: string;
+  /** Resource attributes for the harness's spans, such as the Phoenix project. */
+  resource: Record<string, string>;
 }
 
 /** What plan() receives: the parts of a call that decide whether and how it can run. */

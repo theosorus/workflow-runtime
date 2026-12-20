@@ -24,6 +24,8 @@ import { discoverModels } from './executor/model-catalog.js';
 import type { Executor } from './executor/types.js';
 import { inspectWorkflowRun } from './journal/inspect.js';
 import { RunFailedError, runWorkflow } from './run.js';
+import { RunTrace } from './telemetry/run-trace.js';
+import { BUILDER_PROJECT, TRACES_SESSION_ENV, tracerFromEnvironment, WORKFLOW_PROJECT, type Tracer } from './telemetry/tracer.js';
 import { describeWorkflowGraph } from './script/graph.js';
 
 export interface CliIo {
@@ -247,6 +249,8 @@ async function execute(
   const runSignal = machine && format === 'ndjson'
     ? AbortSignal.any(signal === undefined ? [machine.controller.signal] : [signal, machine.controller.signal])
     : signal;
+  const tracer = simulate ? undefined : tracerFromEnvironment(process.env, WORKFLOW_PROJECT, traceFailure(io));
+  const trace = tracer === undefined ? undefined : new RunTrace(tracer, { input: options.args });
   let payload: RunPayload;
   let status: RunStatus;
   let exitCode: number;
@@ -264,6 +268,7 @@ async function execute(
       ...(journalDir === undefined ? {} : { journalDir }),
       ...(values.resume === undefined ? {} : { resumeFrom: values.resume }),
       onEvent: output.onEvent,
+      ...(trace === undefined ? {} : { trace }),
       ...(runSignal === undefined ? {} : { signal: runSignal }),
       validateResult(value) { result = prepareWorkflowResult(value); },
     });
@@ -284,7 +289,14 @@ async function execute(
   } finally {
     await Promise.all(executors.map((executor) => executor.close?.().catch(() => undefined)));
   }
+  trace?.finish(status === 'completed' ? { output: payload.result } : {});
+  await tracer?.close();
   return output.finish(payload, status, exitCode);
+}
+
+/** An unreachable trace receiver is said once on stderr; the run goes on. */
+function traceFailure(io: CliIo): (detail: string) => void {
+  return (detail) => io.stderr(`dw  ${oneLine(t('telemetry.exportFailed', { detail }))}\n`);
 }
 
 function commandError(io: CliIo, message: string, command?: Command): number {
@@ -363,6 +375,7 @@ async function executeBuilder(
     lines = lines.then(async () => { await io.stdout(`${JSON.stringify({ version: 1, type: `builder.${type}`, ...fields })}\n`); })
       .catch((error: unknown) => stream.abort(error));
   };
+  let tracer: Tracer | undefined;
   try {
     if (!values.request) throw new WorkflowError('INVALID_ARGUMENT', 'Fournis la conversation avec --request <json|@fichier>.', { messageKey: 'cli.builderRequest' });
     const [id] = values.executor ?? [];
@@ -384,7 +397,10 @@ async function executeBuilder(
     const executor = id === 'fake' ? createSimulatedBuilder(request, currentLocale())
       : createBuiltinExecutor(id, profileConfiguration(profileEnvironment), { builder: true, ...(cwd === undefined ? {} : { readTools: PROJECT_TOOLS }) });
     if (format === 'ndjson') emit('start');
+    tracer = id === 'fake' ? undefined : tracerFromEnvironment(process.env, BUILDER_PROJECT, traceFailure(io));
+    const sessionId = process.env[TRACES_SESSION_ENV]?.trim();
     const reply = await buildWorkflowTurn(request, executor, {
+      ...(tracer === undefined ? {} : { trace: { tracer, ...(sessionId ? { sessionId } : {}) } }),
       ...(model === undefined ? {} : { model }),
       ...(budget === undefined ? {} : { budget }),
       ...(timeoutMs === undefined ? {} : { timeoutMs }),
@@ -423,6 +439,8 @@ async function executeBuilder(
     }
     const reason: unknown = signal?.reason;
     return reason === 130 || reason === 143 ? reason : 1;
+  } finally {
+    await tracer?.close();
   }
 }
 

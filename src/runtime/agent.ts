@@ -623,11 +623,13 @@ async function runAttempt(
     addUsage(usage, delta);
     addUsage(run.usage, delta);
   };
+  const trace = traced(() => run.trace?.attemptStart(call.ref, attempt, request, executor.capabilities.nativeTraces === true));
   const ctx: ExecutorContext = {
     runId: run.runId,
     callId: call.ref.callId,
     attempt,
     path: call.scope.path,
+    ...(trace === undefined ? {} : { trace }),
     onActivity(activity) {
       if (!open || run.stopped) return;
       const clean = sanitizeActivity(activity);
@@ -651,6 +653,7 @@ async function runAttempt(
     watch.stop();
   }
   open = false;
+  traced(() => run.trace?.attemptEnd(call.ref, attempt, result));
   if (result.usage !== undefined) {
     const final = normalizeUsage(result.usage);
     if (final.costUsd === undefined && reported.costUsd !== undefined) final.costUsd = reported.costUsd;
@@ -846,6 +849,15 @@ export const STALLED_ERROR_CODE = 'AGENT_STALLED';
 export const MAX_STALL_RESTARTS = 5;
 /** Error code of a harness whose own structured output retries ran out (makes agent() throw). */
 export const STRUCTURED_OUTPUT_ERROR_CODE = 'STRUCTURED_OUTPUT';
+
+/** A trace never changes the outcome of a run (D25). */
+function traced<T>(hook: () => T): T | undefined {
+  try {
+    return hook();
+  } catch {
+    return undefined;
+  }
+}
 
 /** An executor that throws or returns garbage is a terminal agent error, not a crash. */
 async function callExecutor(executor: Executor, request: AgentRequest, ctx: ExecutorContext): Promise<AgentResult> {

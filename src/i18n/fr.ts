@@ -648,6 +648,8 @@ export const fr = {
   'builder.language': 'Langue explicite de l’interface : {locale}. Réponds dans cette langue, sans retraduire les tours utilisateur ni le script existant.',
   'builder.turn.metaDescription': 'Discussion et création de workflow',
   'builder.turn.label': 'Builder de workflows',
+  'telemetry.clipped': '… [{count} caractères coupés]',
+  'telemetry.exportFailed': 'Traces : envoi impossible vers {detail}. Le run continue sans traces.',
   'builder.prompt.sizeLabel': 'Directive de taille',
   'builder.prompt.clarification': 'Pour ce premier tour, propose une à trois clarifications dans questions, chacune avec des choix cliquables, et laisse script vide.',
   'builder.prompt.routing': 'Harnais par défaut. Pour chaque agent dont ni l’utilisateur ni le script courant ne fixe le harnais, écris dw.executor: {harness} dans ses options.',

@@ -650,6 +650,8 @@ export const en: Record<MessageKey, string> = {
   'builder.language': 'Explicit interface language: {locale}. Answer in this language without retranslating user turns or the existing script.',
   'builder.turn.metaDescription': 'Workflow discussion and authoring',
   'builder.turn.label': 'Workflow builder',
+  'telemetry.clipped': '… [{count} characters cut]',
+  'telemetry.exportFailed': 'Traces: cannot send to {detail}. The run goes on without traces.',
   'builder.prompt.sizeLabel': 'Size directive',
   'builder.prompt.clarification': 'For this first turn, propose one to three clarifications in questions, each with clickable choices, and leave script empty.',
   'builder.prompt.routing': 'Default harness. For each agent whose harness is fixed by neither the user nor the current script, write dw.executor: {harness} in its options.',
