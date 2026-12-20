@@ -12,24 +12,27 @@ One script, any harness, a journal you can resume.
 
 <br>
 
-<img src="docs/images/run-simulated.png" alt="dw run executing a three-phase workflow in simulation" width="760">
+<img src="docs/images/why.svg" alt="Before: only Claude Code could drive agents from a script. With workflow-runtime, one script drives Claude Code, Codex and OpenCode." width="900">
 
 </div>
 
-<br>
+## Why this exists
 
-A dynamic workflow is a JavaScript script that drives the loop in place of the agent: it launches agents, runs them in parallel or in a pipeline, loops until a check passes and has other agents verify the results. This runtime executes such scripts locally, in the format Claude Code uses, and lets every agent run on the harness of your choice.
+Claude Code's dynamic workflows showed how far a script that drives agents can go: dozens of agents in parallel, loops that run until a check passes, results verified by other agents. On big tasks it simply works better than one agent alone.
 
-It ships as the `dw` command and as a TypeScript API. A Mac app, [`workflow-app`](../workflow-app), is one client among others.
+Other harnesses had nothing like it. You could not launch agents from a script on Codex or OpenCode.
 
-## Why
+**workflow-runtime brings that power to every harness, and lets them work together.** The script is Claude Code's format. Each agent picks the harness that suits its job: one plans, another builds, a third tests.
 
-- **One script, several harnesses.** Give each agent its own `dw.executor`: Codex writes, Claude Code reviews, OpenCode tests.
-- **Claude Code compatible.** `meta`, `agent`, `parallel`, `pipeline`, `phase`, `log`, `workflow`, `args` and `budget` follow the Claude Code format.
-- **Safe to try.** `--simulate` walks the script's real path with fake answers. No provider, no cost, no write.
-- **Resumable.** Every run is journaled. Resume it and valid answers are reused instead of paid for again.
-- **Honest about permissions.** Permissions are expressed once and translated to each harness. What a harness cannot enforce is reported as a gap, never hidden.
-- **Built for clients.** A versioned NDJSON event stream, JSON output everywhere and a static graph of the script make it easy to build interfaces on top.
+## How it works
+
+<img src="docs/images/architecture.svg" alt="A workflow script goes through the runtime, which drives agents on Claude Code, Codex and OpenCode and streams events to clients." width="900">
+
+You write a script. The runtime runs it in a sandbox, schedules the agents, journals every call so a run can resume, applies one permission policy to all harnesses, and streams events to whatever client you plug in: the terminal Studio, the CLI or the [Mac app](../workflow-app).
+
+- **Try it for free.** `--simulate` walks the script's real path with fake answers. No provider, no cost, no write.
+- **Resume, do not repay.** Valid answers from a previous run are reused.
+- **Honest permissions.** What a harness cannot enforce is reported as a gap, never hidden.
 
 ## Quick start
 
@@ -84,7 +87,9 @@ for (let round = 0; round < 2 && review; round++) {
 return { plan, parts, review };
 ```
 
-The output at the top of this page comes from a script of this shape, run with `--simulate`.
+Run in simulation, a script of this shape prints:
+
+<img src="docs/images/run-simulated.png" alt="dw run executing a three-phase workflow in simulation" width="760">
 
 ## The Studio
 
