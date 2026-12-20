@@ -12,7 +12,7 @@ One script, any harness, a journal you can resume.
 
 <br>
 
-<img src="docs/images/why.svg" alt="Before: only Claude Code could drive agents from a script. With workflow-runtime, one script drives Claude Code, Codex and OpenCode." width="1000">
+<img src="docs/images/why.svg" alt="Before: in Claude Code a script owns the control flow, in Codex and OpenCode the model drives delegation. With workflow-runtime, one script drives all three." width="1000">
 
 </div>
 
@@ -20,9 +20,9 @@ One script, any harness, a journal you can resume.
 
 Claude Code's dynamic workflows showed how far a script that drives agents can go: many agents in parallel, loops that run until a check passes, results verified by other agents. On large tasks it works far better than a single agent.
 
-Other harnesses had nothing like it. You could not launch agents from a script on Codex or OpenCode.
+The other harnesses can be driven from code (the Codex SDK and `codex exec`, the OpenCode SDK and server) and can delegate to subagents. But the model decides when and how to delegate. We found no equivalent of a script that owns the control flow, with deterministic loops, a journal and resume.
 
-**workflow-runtime brings that power to every harness, and lets them work together.** The script is Claude Code's format. Each agent picks the harness that suits its job: one plans, another builds, a third tests.
+**workflow-runtime brings that model to every harness, and lets them work together.** The script is Claude Code's format. Each agent picks the harness that suits its job: one plans, another builds, a third tests.
 
 ## Architecture
 

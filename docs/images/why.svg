@@ -24,7 +24,7 @@
   <rect x=".6" y=".6" width="1198.8" height="428.8" rx="10" fill="#ffffff" stroke="#d0d7de" stroke-width="1.2"/>
   <text x="32" y="40" class="fig">POSITIONING</text>
   <text x="150" y="40" class="fig" style="font-weight:600">Scripted agent orchestration, on every harness</text>
-  <text x="32" y="60" class="sub">Dynamic workflows were a Claude Code capability. The runtime makes the same model available to the others, and lets them share one workflow.</text>
+  <text x="32" y="60" class="sub">In Claude Code a script owns the control flow. The runtime brings that model to the other harnesses and lets them share one workflow.</text>
 
   <text x="32" y="98" class="cap">BEFORE</text>
   <rect x="32" y="108" width="490" height="290" rx="8" class="panel"/>
@@ -32,21 +32,21 @@
 <rect x="48" y="124" width="458" height="82" rx="6" class="ok"/>
 <text x="64" y="150" class="h">Claude Code</text>
 <text x="64" y="172" class="l" style="font-weight:600">Dynamic workflows</text>
-<text x="64" y="190" class="n">A script drives the agents: parallel, loops, verification.</text>
+<text x="64" y="190" class="n">A script owns the loop: parallel, retries, verification.</text>
 <rect x="398" y="136" width="94" height="22" rx="11" fill="#ffffff" stroke="#4ac26b"/>
 <text x="445" y="151" class="n mono" text-anchor="middle" style="font-size:11px">script-driven</text>
 <rect x="48" y="214" width="458" height="82" rx="6" class="no"/>
 <text x="64" y="240" class="h">Codex</text>
-<text x="64" y="262" class="l" style="font-weight:600">No script-level orchestration</text>
-<text x="64" y="280" class="n">Agents cannot be launched from a script.</text>
+<text x="64" y="262" class="l" style="font-weight:600">SDK, codex exec, model-driven subagents</text>
+<text x="64" y="280" class="n">Scriptable, but the model decides how to delegate.</text>
 <rect x="398" y="226" width="94" height="22" rx="11" fill="#ffffff" stroke="#afb8c1"/>
-<text x="445" y="241" class="n mono" text-anchor="middle" style="font-size:11px">no script</text>
+<text x="445" y="241" class="n mono" text-anchor="middle" style="font-size:11px">model-driven</text>
 <rect x="48" y="304" width="458" height="82" rx="6" class="no"/>
 <text x="64" y="330" class="h">OpenCode</text>
-<text x="64" y="352" class="l" style="font-weight:600">No script-level orchestration</text>
-<text x="64" y="370" class="n">Agents cannot be launched from a script.</text>
+<text x="64" y="352" class="l" style="font-weight:600">SDK, opencode serve, subagent tool</text>
+<text x="64" y="370" class="n">Scriptable, but the model decides how to delegate.</text>
 <rect x="398" y="316" width="94" height="22" rx="11" fill="#ffffff" stroke="#afb8c1"/>
-<text x="445" y="331" class="n mono" text-anchor="middle" style="font-size:11px">no script</text>
+<text x="445" y="331" class="n mono" text-anchor="middle" style="font-size:11px">model-driven</text>
 <path d="M534 253 H606" class="ln" marker-end="url(#ah)"/>
 <text x="570" y="244" class="n mono" text-anchor="middle" style="font-size:10.5px">runtime</text>
 
