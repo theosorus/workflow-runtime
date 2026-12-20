@@ -12,27 +12,39 @@ One script, any harness, a journal you can resume.
 
 <br>
 
-<img src="docs/images/why.svg" alt="Before: only Claude Code could drive agents from a script. With workflow-runtime, one script drives Claude Code, Codex and OpenCode." width="900">
+<img src="docs/images/why.svg" alt="Before: only Claude Code could drive agents from a script. With workflow-runtime, one script drives Claude Code, Codex and OpenCode." width="1000">
 
 </div>
 
 ## Why this exists
 
-Claude Code's dynamic workflows showed how far a script that drives agents can go: dozens of agents in parallel, loops that run until a check passes, results verified by other agents. On big tasks it simply works better than one agent alone.
+Claude Code's dynamic workflows showed how far a script that drives agents can go: many agents in parallel, loops that run until a check passes, results verified by other agents. On large tasks it works far better than a single agent.
 
 Other harnesses had nothing like it. You could not launch agents from a script on Codex or OpenCode.
 
 **workflow-runtime brings that power to every harness, and lets them work together.** The script is Claude Code's format. Each agent picks the harness that suits its job: one plans, another builds, a third tests.
 
-## How it works
+## Architecture
 
-<img src="docs/images/architecture.svg" alt="A workflow script goes through the runtime, which drives agents on Claude Code, Codex and OpenCode and streams events to clients." width="900">
+<img src="docs/images/architecture.svg" alt="Figure 1. System architecture: a script in an isolated realm, the host runtime modules, the harness processes, and the clients." width="1000">
 
-You write a script. The runtime runs it in a sandbox, schedules the agents, journals every call so a run can resume, applies one permission policy to all harnesses, and streams events to whatever client you plug in: the terminal Studio, the CLI or the [Mac app](../workflow-app).
+The script runs in an isolated `node:vm` realm and reaches the host through a single narrow bridge. Everything stateful (scheduling, journal, permissions, events) lives on the host side and is written once for all harnesses.
 
-- **Try it for free.** `--simulate` walks the script's real path with fake answers. No provider, no cost, no write.
-- **Resume, do not repay.** Valid answers from a previous run are reused.
-- **Honest permissions.** What a harness cannot enforce is reported as a gap, never hidden.
+## Design notes
+
+**Nothing starts before it is durable.** The journal records an agent's `started` line and syncs it to disk before the agent can have any effect. Authorization and permission planning fail early, before the journal is touched.
+
+<img src="docs/images/call-path.svg" alt="Figure 2. Anatomy of an agent() call, from the bridge to the recorded result." width="1000">
+
+**Resume reuses only what it can trust.** Identity is structural (`path | hash # occurrence`), never timing. When a writer must rerun, every result that may have observed its effects reruns with it. The rule is called D15 in the design documents.
+
+<img src="docs/images/resume.svg" alt="Figure 3. Resume and the D15 reuse rule: a timeline, the append-only journal, and four notes." width="1000">
+
+**One permission policy, honest translation.** The script states intent once. Each adapter maps it to what its harness can enforce and emits a `permission.gap` event for the rest. The agent still runs, and the journal treats it cautiously.
+
+<img src="docs/images/permissions.svg" alt="Figure 4. One permission policy and its translation for Claude Code, Codex and OpenCode." width="1000">
+
+The reasoning behind each figure is in [`docs/architecture.md`](docs/architecture.md) and [`docs/harnesses.md`](docs/harnesses.md), written in French.
 
 ## Quick start
 
@@ -52,7 +64,7 @@ Without `npm link`, use `node dist/cli.js` in place of `dw`.
 ```sh
 dw init                      # writes workflow.js
 dw check workflow.js         # validates it without running anything
-dw run workflow.js --simulate
+dw run workflow.js --simulate   # fake answers: no provider, no cost, no write
 dw run workflow.js --executor claude-code
 ```
 

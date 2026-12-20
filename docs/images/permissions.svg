@@ -1,0 +1,87 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 640" width="1200" height="640" role="img" aria-labelledby="t d">
+  <title id="t">One permission policy, three harness translations</title>
+  <desc id="d">A single dw.permissions policy is translated by executor.plan() for each harness. A table compares how Claude Code, Codex and OpenCode integrate, enforce read-only mode, restrict tools, produce structured output, report usage and cancel. Anything a harness cannot enforce is reported as a permission.gap event.</desc>
+  <defs>
+    <marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path d="M0 1 L10 5 L0 9 z" fill="#1f2328"/></marker>
+    <style>
+      text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; fill: #1f2328; }
+      .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+      .fig { font-size: 13px; font-weight: 700; letter-spacing: .3px; }
+      .sub { font-size: 12.5px; fill: #656d76; }
+      .h { font-size: 13px; font-weight: 700; }
+      .l { font-size: 12.5px; fill: #1f2328; }
+      .n { font-size: 11.5px; fill: #656d76; }
+      .box { fill: #ffffff; stroke: #afb8c1; stroke-width: 1.2; }
+      .key { fill: #ddf4ff; stroke: #54aeff; stroke-width: 1.2; }
+      .hd { fill: #f6f8fa; stroke: #d0d7de; stroke-width: 1.2; }
+      .row { stroke: #d0d7de; stroke-width: 1; }
+      .gap { fill: #fff8c5; stroke: #d4a72c; stroke-width: 1.1; }
+      .ln { stroke: #1f2328; stroke-width: 1.4; fill: none; }
+    </style>
+  </defs>
+  <rect x=".6" y=".6" width="1198.8" height="638.8" rx="10" fill="#ffffff" stroke="#d0d7de" stroke-width="1.2"/>
+  <text x="32" y="40" class="fig">FIGURE 4</text>
+  <text x="108" y="40" class="fig" style="font-weight:600">One permission policy, three translations</text>
+  <text x="32" y="60" class="sub">The script states intent once. Each adapter maps it to what its harness can enforce, and reports the rest.</text>
+
+<rect x="32" y="84" width="250" height="54" rx="6" class="key"/><text x="48" y="106" class="h mono">dw.permissions</text><text x="48" y="125" class="l mono" style="font-size:11.5px">{ mode, tools: { allow, deny } }</text>
+<path d="M284 111 H336" class="ln" marker-end="url(#ah)"/>
+<rect x="338" y="84" width="250" height="54" rx="6" class="key"/><text x="354" y="106" class="h mono">executor.plan()</text><text x="354" y="125" class="l" style="font-size:11.5px">Translate, find gaps, may refuse</text>
+<path d="M590 111 H642" class="ln" marker-end="url(#ah)"/>
+<rect x="644" y="84" width="250" height="54" rx="6" class="gap"/><text x="660" y="106" class="h mono" style="fill:#7d4e00">permission.gap</text><text x="660" y="125" class="l" style="font-size:11.5px;fill:#7d4e00">Event per gap. The agent still runs.</text>
+<text x="916" y="106" class="n">Tool vocabulary (D6): read, grep, glob, list,</text><text x="916" y="122" class="n">webfetch, websearch | edit, write, bash, task,</text><text x="916" y="138" class="n">todo, skill, notebook. deny beats allow.</text>
+<rect x="32" y="170" width="1136" height="36" class="hd"/>
+<text x="284" y="193" class="h">Claude Code</text>
+<text x="584" y="193" class="h">Codex</text>
+<text x="884" y="193" class="h">OpenCode</text>
+<line x1="32" y1="262" x2="1168" y2="262" class="row"/>
+<text x="48" y="238.0" class="h" style="font-size:12.5px">Integration</text>
+<text x="284" y="230.0" class="l">Claude Agent SDK,</text>
+<text x="284" y="246.0" class="l">one query() per agent</text>
+<text x="584" y="230.0" class="l">App Server over stdio,</text>
+<text x="584" y="246.0" class="l">one turn per attempt</text>
+<text x="884" y="230.0" class="l">opencode serve,</text>
+<text x="884" y="246.0" class="l">one session per agent</text>
+<line x1="32" y1="326" x2="1168" y2="326" class="row"/>
+<text x="48" y="298.0" class="h" style="font-size:12.5px">Read-only mode</text>
+<text x="284" y="282.0" class="l">Tool level: read tools only,</text>
+<text x="284" y="298.0" class="l">no MCP. Settings hooks can</text>
+<text x="284" y="314.0" class="l">still write: gap</text>
+<text x="584" y="290.0" class="l">Codex sandbox. Limits of</text>
+<text x="584" y="306.0" class="l">read-only are reported</text>
+<text x="884" y="290.0" class="l">Session rules: deny *,</text>
+<text x="884" y="306.0" class="l">then allow the read tools</text>
+<line x1="32" y1="390" x2="1168" y2="390" class="row"/>
+<text x="48" y="362.0" class="h" style="font-size:12.5px">Per-tool allow / deny</text>
+<text x="284" y="354.0" class="l">allow: tool list, allowedTools</text>
+<text x="284" y="370.0" class="l">deny: disallowedTools</text>
+<text x="584" y="354.0" class="l">Not restrictable one by one.</text>
+<text x="584" y="370.0" class="l">Gap reported</text>
+<text x="884" y="346.0" class="l">One rule per tool.</text>
+<text x="884" y="362.0" class="l">edit, write, apply_patch</text>
+<text x="884" y="378.0" class="l">are set together: gap</text>
+<line x1="32" y1="430" x2="1168" y2="430" class="row"/>
+<text x="48" y="414.0" class="h" style="font-size:12.5px">Structured output</text>
+<text x="284" y="414.0" class="l">Native</text>
+<text x="584" y="406.0" class="l">Validated by the runtime,</text>
+<text x="584" y="422.0" class="l">retried with the error</text>
+<text x="884" y="414.0" class="l">Native</text>
+<line x1="32" y1="470" x2="1168" y2="470" class="row"/>
+<text x="48" y="454.0" class="h" style="font-size:12.5px">Live usage</text>
+<text x="284" y="454.0" class="l">Stream events</text>
+<text x="584" y="454.0" class="l">Cumulative, during the turn</text>
+<text x="884" y="454.0" class="l">message.updated events</text>
+<line x1="32" y1="518" x2="1168" y2="518" class="row"/>
+<text x="48" y="498.0" class="h" style="font-size:12.5px">Cancellation</text>
+<text x="284" y="498.0" class="l">AbortController</text>
+<text x="584" y="490.0" class="l">Interrupt, wait for the</text>
+<text x="584" y="506.0" class="l">terminal event</text>
+<text x="884" y="498.0" class="l">session.abort</text>
+<rect x="32" y="170" width="1136" height="348" rx="0" fill="none" class="hd" style="fill:none"/>
+<line x1="268" y1="170" x2="268" y2="518" class="row"/>
+<line x1="568" y1="170" x2="568" y2="518" class="row"/>
+<line x1="868" y1="170" x2="868" y2="518" class="row"/>
+<rect x="32" y="540" width="1136" height="62" rx="8" class="gap"/>
+<text x="50" y="564" class="h" style="fill:#7d4e00">Gaps are reported, never silent.</text>
+<text x="50" y="584" class="l" style="fill:#5c3d00;font-size:12.5px">A read-only agent on an executor that cannot guarantee read-only counts as a writer for the journal (canWrite: true), so resume stays cautious.</text>
+</svg>

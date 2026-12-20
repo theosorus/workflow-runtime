@@ -1,80 +1,87 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 440" width="960" height="440" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 430" width="1200" height="430" role="img" aria-labelledby="t d">
+  <title id="t">Why workflow-runtime exists</title>
+  <desc id="d">Before: only Claude Code could drive agents from a script, through dynamic workflows. Codex and OpenCode had no script-level orchestration. With workflow-runtime, one script drives agents on Claude Code, Codex and OpenCode, with a journal, resume, permissions, budget and events handled by the runtime.</desc>
   <defs>
-    <marker id="arr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto">
-      <path d="M0 0 L10 5 L0 10 z" fill="#8b949e"/>
-    </marker>
-    <marker id="arrOk" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto">
-      <path d="M0 0 L10 5 L0 10 z" fill="#7ee787"/>
-    </marker>
+    <marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path d="M0 1 L10 5 L0 9 z" fill="#1f2328"/></marker>
+    <style>
+      text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; fill: #1f2328; }
+      .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+      .fig { font-size: 13px; font-weight: 700; letter-spacing: .3px; }
+      .sub { font-size: 12.5px; fill: #656d76; }
+      .h { font-size: 14px; font-weight: 700; }
+      .l { font-size: 12.5px; fill: #424a53; }
+      .n { font-size: 11.5px; fill: #656d76; }
+      .cap { font-size: 10.5px; font-weight: 700; letter-spacing: 1.4px; fill: #656d76; }
+      .box { fill: #ffffff; stroke: #afb8c1; stroke-width: 1.2; }
+      .key { fill: #ddf4ff; stroke: #54aeff; stroke-width: 1.2; }
+      .ok { fill: #dafbe1; stroke: #4ac26b; stroke-width: 1.2; }
+      .no { fill: #f6f8fa; stroke: #d0d7de; stroke-width: 1.2; }
+      .chip { fill: #ffffff; stroke: #54aeff; stroke-width: 1; }
+      .panel { fill: #f6f8fa; stroke: #d0d7de; stroke-width: 1.2; }
+      .ln { stroke: #1f2328; stroke-width: 1.4; fill: none; }
+    </style>
   </defs>
+  <rect x=".6" y=".6" width="1198.8" height="428.8" rx="10" fill="#ffffff" stroke="#d0d7de" stroke-width="1.2"/>
+  <text x="32" y="40" class="fig">POSITIONING</text>
+  <text x="150" y="40" class="fig" style="font-weight:600">Scripted agent orchestration, on every harness</text>
+  <text x="32" y="60" class="sub">Dynamic workflows were a Claude Code capability. The runtime makes the same model available to the others, and lets them share one workflow.</text>
 
-  <rect x="1" y="1" width="958" height="438" rx="18" fill="#0d1117" stroke="#30363d" stroke-width="2"/>
+  <text x="32" y="98" class="cap">BEFORE</text>
+  <rect x="32" y="108" width="490" height="290" rx="8" class="panel"/>
 
-  <!-- ============ BEFORE ============ -->
-  <text x="40" y="52" fill="#8b949e" font-size="13" font-weight="700" letter-spacing="2">BEFORE</text>
-  <text x="40" y="76" fill="#e6edf3" font-size="19" font-weight="700">Scripted agents lived in one harness only</text>
+<rect x="48" y="124" width="458" height="82" rx="6" class="ok"/>
+<text x="64" y="150" class="h">Claude Code</text>
+<text x="64" y="172" class="l" style="font-weight:600">Dynamic workflows</text>
+<text x="64" y="190" class="n">A script drives the agents: parallel, loops, verification.</text>
+<rect x="398" y="136" width="94" height="22" rx="11" fill="#ffffff" stroke="#4ac26b"/>
+<text x="445" y="151" class="n mono" text-anchor="middle" style="font-size:11px">script-driven</text>
+<rect x="48" y="214" width="458" height="82" rx="6" class="no"/>
+<text x="64" y="240" class="h">Codex</text>
+<text x="64" y="262" class="l" style="font-weight:600">No script-level orchestration</text>
+<text x="64" y="280" class="n">Agents cannot be launched from a script.</text>
+<rect x="398" y="226" width="94" height="22" rx="11" fill="#ffffff" stroke="#afb8c1"/>
+<text x="445" y="241" class="n mono" text-anchor="middle" style="font-size:11px">no script</text>
+<rect x="48" y="304" width="458" height="82" rx="6" class="no"/>
+<text x="64" y="330" class="h">OpenCode</text>
+<text x="64" y="352" class="l" style="font-weight:600">No script-level orchestration</text>
+<text x="64" y="370" class="n">Agents cannot be launched from a script.</text>
+<rect x="398" y="316" width="94" height="22" rx="11" fill="#ffffff" stroke="#afb8c1"/>
+<text x="445" y="331" class="n mono" text-anchor="middle" style="font-size:11px">no script</text>
+<path d="M534 253 H606" class="ln" marker-end="url(#ah)"/>
+<text x="570" y="244" class="n mono" text-anchor="middle" style="font-size:10.5px">runtime</text>
 
-  <!-- Claude Code -->
-  <rect x="40" y="100" width="400" height="104" rx="12" fill="#161b22" stroke="#d97757" stroke-width="2"/>
-  <text x="62" y="130" fill="#d97757" font-size="16" font-weight="700">Claude Code</text>
-  <rect x="62" y="144" width="96" height="40" rx="8" fill="#0d1117" stroke="#30363d"/>
-  <text x="110" y="169" fill="#e6edf3" font-size="13" text-anchor="middle" font-family="Menlo, Consolas, monospace">script.js</text>
-  <path d="M160 164 H200" stroke="#7ee787" stroke-width="2" marker-end="url(#arrOk)"/>
-  <g fill="#d97757">
-    <circle cx="232" cy="148" r="9"/><circle cx="232" cy="164" r="9" opacity=".85"/><circle cx="232" cy="180" r="9" opacity=".7"/>
-    <circle cx="262" cy="156" r="9" opacity=".85"/><circle cx="262" cy="172" r="9" opacity=".7"/>
-  </g>
-  <text x="290" y="156" fill="#7ee787" font-size="13" font-weight="700">Dynamic workflows</text>
-  <text x="290" y="175" fill="#8b949e" font-size="13">loops, parallel, verify</text>
+  <text x="630" y="98" class="cap">WITH WORKFLOW-RUNTIME</text>
+  <rect x="630" y="108" width="538" height="290" rx="8" class="panel"/>
+  <rect x="646" y="124" width="506" height="48" rx="6" class="ok"/>
+  <text x="662" y="146" class="h mono" style="font-size:13px">workflow.js</text>
+  <text x="662" y="163" class="n">One script. Each agent names its harness with dw.executor.</text>
+  <path d="M899 174 V196" class="ln" marker-end="url(#ah)"/>
+  <rect x="646" y="198" width="506" height="86" rx="6" class="key"/>
+  <text x="662" y="222" class="h">workflow-runtime</text>
+  <text x="662" y="240" class="n">Scheduling, state and policy, written once for all harnesses.</text>
 
-  <!-- Codex -->
-  <rect x="40" y="218" width="400" height="84" rx="12" fill="#161b22" stroke="#30363d" stroke-width="2"/>
-  <text x="62" y="248" fill="#8c9bff" font-size="16" font-weight="700">Codex</text>
-  <circle cx="86" cy="278" r="9" fill="#8c9bff"/>
-  <text x="112" y="272" fill="#ff7b72" font-size="13" font-weight="700">No script to drive agents</text>
-  <text x="112" y="290" fill="#8b949e" font-size="13">one agent, driven by hand</text>
-
-  <!-- OpenCode -->
-  <rect x="40" y="316" width="400" height="84" rx="12" fill="#161b22" stroke="#30363d" stroke-width="2"/>
-  <text x="62" y="346" fill="#e6edf3" font-size="16" font-weight="700">OpenCode</text>
-  <circle cx="86" cy="376" r="9" fill="#e6edf3"/>
-  <text x="112" y="370" fill="#ff7b72" font-size="13" font-weight="700">No script to drive agents</text>
-  <text x="112" y="388" fill="#8b949e" font-size="13">one agent, driven by hand</text>
-
-  <!-- middle arrow -->
-  <path d="M462 250 H500" stroke="#8b949e" stroke-width="3" marker-end="url(#arr)"/>
-
-  <!-- ============ AFTER ============ -->
-  <text x="530" y="52" fill="#7ee787" font-size="13" font-weight="700" letter-spacing="2">WITH WORKFLOW-RUNTIME</text>
-  <text x="530" y="76" fill="#e6edf3" font-size="19" font-weight="700">One script, every harness</text>
-
-  <rect x="530" y="100" width="390" height="48" rx="10" fill="#161b22" stroke="#7ee787" stroke-width="2"/>
-  <text x="725" y="130" fill="#e6edf3" font-size="15" text-anchor="middle" font-family="Menlo, Consolas, monospace">workflow.js</text>
-
-  <path d="M725 150 V178" stroke="#8b949e" stroke-width="2" marker-end="url(#arr)"/>
-
-  <rect x="530" y="180" width="390" height="92" rx="12" fill="#1f2a44" stroke="#58a6ff" stroke-width="2"/>
-  <text x="725" y="208" fill="#79c0ff" font-size="17" font-weight="700" text-anchor="middle">workflow-runtime</text>
-  <g font-size="12" fill="#c9d1d9" text-anchor="middle">
-    <rect x="548" y="222" width="68" height="26" rx="13" fill="#0d1117" stroke="#30363d"/><text x="582" y="239">journal</text>
-    <rect x="624" y="222" width="68" height="26" rx="13" fill="#0d1117" stroke="#30363d"/><text x="658" y="239">resume</text>
-    <rect x="700" y="222" width="90" height="26" rx="13" fill="#0d1117" stroke="#30363d"/><text x="745" y="239">permissions</text>
-    <rect x="798" y="222" width="104" height="26" rx="13" fill="#0d1117" stroke="#30363d"/><text x="850" y="239">budget · events</text>
-  </g>
-
-  <path d="M600 274 V318" stroke="#8b949e" stroke-width="2" marker-end="url(#arr)"/>
-  <path d="M725 274 V318" stroke="#8b949e" stroke-width="2" marker-end="url(#arr)"/>
-  <path d="M850 274 V318" stroke="#8b949e" stroke-width="2" marker-end="url(#arr)"/>
-
-  <rect x="540" y="320" width="120" height="80" rx="10" fill="#161b22" stroke="#d97757" stroke-width="2"/>
-  <text x="600" y="346" fill="#d97757" font-size="13" font-weight="700" text-anchor="middle">Claude Code</text>
-  <g fill="#d97757"><circle cx="578" cy="376" r="7"/><circle cx="600" cy="376" r="7" opacity=".8"/><circle cx="622" cy="376" r="7" opacity=".6"/></g>
-
-  <rect x="665" y="320" width="120" height="80" rx="10" fill="#161b22" stroke="#8c9bff" stroke-width="2"/>
-  <text x="725" y="346" fill="#8c9bff" font-size="13" font-weight="700" text-anchor="middle">Codex</text>
-  <g fill="#8c9bff"><circle cx="703" cy="376" r="7"/><circle cx="725" cy="376" r="7" opacity=".8"/><circle cx="747" cy="376" r="7" opacity=".6"/></g>
-
-  <rect x="790" y="320" width="120" height="80" rx="10" fill="#161b22" stroke="#e6edf3" stroke-width="2"/>
-  <text x="850" y="346" fill="#e6edf3" font-size="13" font-weight="700" text-anchor="middle">OpenCode</text>
-  <g fill="#e6edf3"><circle cx="828" cy="376" r="7"/><circle cx="850" cy="376" r="7" opacity=".8"/><circle cx="872" cy="376" r="7" opacity=".6"/></g>
+<rect x="662" y="252" width="70" height="22" rx="11" class="chip"/><text x="697" y="267" class="n mono" text-anchor="middle" style="font-size:11px">journal</text>
+<rect x="739.6" y="252" width="63" height="22" rx="11" class="chip"/><text x="771" y="267" class="n mono" text-anchor="middle" style="font-size:11px">resume</text>
+<rect x="810.4" y="252" width="97" height="22" rx="11" class="chip"/><text x="859" y="267" class="n mono" text-anchor="middle" style="font-size:11px">permissions</text>
+<rect x="915.1999999999999" y="252" width="63" height="22" rx="11" class="chip"/><text x="947" y="267" class="n mono" text-anchor="middle" style="font-size:11px">budget</text>
+<rect x="985.9999999999999" y="252" width="63" height="22" rx="11" class="chip"/><text x="1017" y="267" class="n mono" text-anchor="middle" style="font-size:11px">events</text>
+<path d="M727 286 V312" class="ln" marker-end="url(#ah)"/><path d="M899 286 V312" class="ln" marker-end="url(#ah)"/><path d="M1071 286 V312" class="ln" marker-end="url(#ah)"/>
+<rect x="646" y="314" width="162" height="68" rx="6" class="box"/>
+<text x="660" y="340" class="h">Claude Code</text>
+<text x="660" y="358" class="n">Agent SDK</text>
+<rect x="660" y="364" width="10" height="10" rx="2" fill="#54aeff" fill-opacity="1.0"/>
+<rect x="676" y="364" width="10" height="10" rx="2" fill="#54aeff" fill-opacity="0.75"/>
+<rect x="692" y="364" width="10" height="10" rx="2" fill="#54aeff" fill-opacity="0.5"/>
+<rect x="818" y="314" width="162" height="68" rx="6" class="box"/>
+<text x="832" y="340" class="h">Codex</text>
+<text x="832" y="358" class="n">App Server</text>
+<rect x="832" y="364" width="10" height="10" rx="2" fill="#54aeff" fill-opacity="1.0"/>
+<rect x="848" y="364" width="10" height="10" rx="2" fill="#54aeff" fill-opacity="0.75"/>
+<rect x="864" y="364" width="10" height="10" rx="2" fill="#54aeff" fill-opacity="0.5"/>
+<rect x="990" y="314" width="162" height="68" rx="6" class="box"/>
+<text x="1004" y="340" class="h">OpenCode</text>
+<text x="1004" y="358" class="n">opencode serve</text>
+<rect x="1004" y="364" width="10" height="10" rx="2" fill="#54aeff" fill-opacity="1.0"/>
+<rect x="1020" y="364" width="10" height="10" rx="2" fill="#54aeff" fill-opacity="0.75"/>
+<rect x="1036" y="364" width="10" height="10" rx="2" fill="#54aeff" fill-opacity="0.5"/>
 </svg>

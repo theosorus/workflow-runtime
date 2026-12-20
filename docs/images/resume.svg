@@ -1,0 +1,140 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 700" width="1200" height="700" role="img" aria-labelledby="t d">
+  <title id="t">Resume and the D15 reuse rule</title>
+  <desc id="d">A first run has three read-only calls and one writer on a timeline. When the writer's prompt changes, the call that finished before the writer started is reused from the journal. Calls whose results became available after the writer started are rerun. Below, the append-only journal gains a new generation on resume. Four notes describe identity, context key, conservative fallback and unconfirmed effects.</desc>
+  <defs>
+    <marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path d="M0 1 L10 5 L0 9 z" fill="#1f2328"/></marker>
+    <style>
+      text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; fill: #1f2328; }
+      .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+      .fig { font-size: 13px; font-weight: 700; letter-spacing: .3px; }
+      .sub { font-size: 12.5px; fill: #656d76; }
+      .h { font-size: 13px; font-weight: 700; }
+      .l { font-size: 12.5px; fill: #1f2328; }
+      .n { font-size: 11.5px; fill: #656d76; }
+      .cap { font-size: 10.5px; font-weight: 700; letter-spacing: 1.4px; fill: #656d76; }
+      .rd { fill: #ddf4ff; stroke: #54aeff; stroke-width: 1.2; }
+      .wr { fill: #ffe8d1; stroke: #d9730d; stroke-width: 1.2; }
+      .reuse { fill: #dafbe1; stroke: #4ac26b; stroke-width: 1.2; }
+      .rerun { fill: #fff8c5; stroke: #d4a72c; stroke-width: 1.2; }
+      .chg { fill: #ffebe9; stroke: #ff8182; stroke-width: 1.2; }
+      .card { fill: #f6f8fa; stroke: #d0d7de; stroke-width: 1.2; }
+      .chip { fill: #ffffff; stroke: #afb8c1; stroke-width: 1; }
+      .axis { stroke: #8c959f; stroke-width: 1.2; }
+      .grid { stroke: #eaeef2; stroke-width: 1; }
+    </style>
+  </defs>
+  <rect x=".6" y=".6" width="1198.8" height="698.8" rx="10" fill="#ffffff" stroke="#d0d7de" stroke-width="1.2"/>
+  <text x="32" y="40" class="fig">FIGURE 3</text>
+  <text x="108" y="40" class="fig" style="font-weight:600">Resume and the D15 reuse rule</text>
+  <text x="32" y="60" class="sub">Readers that finished before a changed writer started are reused. Anything that may have seen its effects reruns.</text>
+  <text x="32" y="98" class="cap">FIRST RUN</text>
+  <text x="962" y="98" class="cap">ON RESUME (W CHANGED)</text>
+
+<line x1="300" y1="112" x2="300" y2="318" class="grid"/>
+<line x1="370" y1="112" x2="370" y2="318" class="grid"/>
+<line x1="440" y1="112" x2="440" y2="318" class="grid"/>
+<line x1="510" y1="112" x2="510" y2="318" class="grid"/>
+<line x1="580" y1="112" x2="580" y2="318" class="grid"/>
+<line x1="650" y1="112" x2="650" y2="318" class="grid"/>
+<line x1="720" y1="112" x2="720" y2="318" class="grid"/>
+<line x1="790" y1="112" x2="790" y2="318" class="grid"/>
+<line x1="860" y1="112" x2="860" y2="318" class="grid"/>
+<line x1="930" y1="112" x2="930" y2="318" class="grid"/>
+<text x="32" y="147" class="h mono">call A</text>
+<text x="112" y="147" class="n">read-only</text>
+<rect x="300" y="128" width="140" height="28" rx="4" class="rd"/>
+<text x="310" y="147" class="n mono" style="fill:#1f2328">A</text>
+<rect x="962" y="128" width="206" height="28" rx="4" class="reuse"/>
+<text x="974" y="147" class="h" style="font-size:11.5px">Reused from the journal</text>
+<text x="32" y="193" class="h mono">call B</text>
+<text x="112" y="193" class="n">read-only</text>
+<rect x="370" y="174" width="280" height="28" rx="4" class="rd"/>
+<text x="380" y="193" class="n mono" style="fill:#1f2328">B</text>
+<rect x="962" y="174" width="206" height="28" rx="4" class="rerun"/>
+<text x="974" y="193" class="h" style="font-size:11.5px">Rerun: may have seen W</text>
+<text x="32" y="239" class="h mono">call W</text>
+<text x="112" y="239" class="n">writer</text>
+<rect x="510" y="220" width="210" height="28" rx="4" class="wr"/>
+<text x="520" y="239" class="n mono" style="fill:#1f2328">W</text>
+<rect x="962" y="220" width="206" height="28" rx="4" class="chg"/>
+<text x="974" y="239" class="h" style="font-size:11.5px">Rerun: prompt changed</text>
+<text x="32" y="285" class="h mono">call C</text>
+<text x="112" y="285" class="n">read-only</text>
+<rect x="720" y="266" width="140" height="28" rx="4" class="rd"/>
+<text x="730" y="285" class="n mono" style="fill:#1f2328">C</text>
+<rect x="962" y="266" width="206" height="28" rx="4" class="rerun"/>
+<text x="974" y="285" class="h" style="font-size:11.5px">Rerun: started after W</text>
+<line x1="300" y1="320" x2="950" y2="320" class="axis" marker-end="url(#ah)"/>
+<text x="958" y="324" class="n">time</text>
+<line x1="510" y1="108" x2="510" y2="320" stroke="#bf8700" stroke-width="1.6" stroke-dasharray="6 4"/>
+<text x="516" y="108" class="h" style="fill:#7d4e00;font-size:11.5px">barrier: W starts</text>
+<text x="32" y="352" class="n">A result that became available after the barrier may have observed W, so it cannot be trusted. Only successful results are reusable.</text>
+<text x="32" y="394" class="cap">JOURNAL.JSONL, APPEND-ONLY</text>
+<text x="32" y="421" class="h" style="font-size:12px">generation 0</text>
+<rect x="150" y="404" width="82" height="24" rx="4" class="rd"/>
+<text x="158" y="420" class="mono" style="font-size:11px">generation</text>
+<rect x="238.0" y="404" width="75" height="24" rx="4" class="chip"/>
+<text x="246.0" y="420" class="mono" style="font-size:11px">started A</text>
+<rect x="319.4" y="404" width="75" height="24" rx="4" class="chip"/>
+<text x="327.4" y="420" class="mono" style="font-size:11px">started B</text>
+<rect x="400.79999999999995" y="404" width="69" height="24" rx="4" class="chip"/>
+<text x="408.79999999999995" y="420" class="mono" style="font-size:11px">result A</text>
+<rect x="475.59999999999997" y="404" width="75" height="24" rx="4" class="chip"/>
+<text x="483.59999999999997" y="420" class="mono" style="font-size:11px">started W</text>
+<rect x="557.0" y="404" width="69" height="24" rx="4" class="chip"/>
+<text x="565.0" y="420" class="mono" style="font-size:11px">result B</text>
+<rect x="631.8" y="404" width="69" height="24" rx="4" class="chip"/>
+<text x="639.8" y="420" class="mono" style="font-size:11px">result W</text>
+<rect x="706.5999999999999" y="404" width="75" height="24" rx="4" class="chip"/>
+<text x="714.5999999999999" y="420" class="mono" style="font-size:11px">started C</text>
+<rect x="787.9999999999999" y="404" width="69" height="24" rx="4" class="chip"/>
+<text x="795.9999999999999" y="420" class="mono" style="font-size:11px">result C</text>
+<rect x="862.7999999999998" y="404" width="36" height="24" rx="4" class="rd"/>
+<text x="870.7999999999998" y="420" class="mono" style="font-size:11px">end</text>
+<text x="32" y="457" class="h" style="font-size:12px">generation 1</text>
+<rect x="150" y="440" width="82" height="24" rx="4" class="rd"/>
+<text x="158" y="456" class="mono" style="font-size:11px">generation</text>
+<rect x="238.0" y="440" width="49" height="24" rx="4" class="reuse"/>
+<text x="246.0" y="456" class="mono" style="font-size:11px">hit A</text>
+<rect x="293.0" y="440" width="62" height="24" rx="4" class="rerun"/>
+<text x="301.0" y="456" class="mono" style="font-size:11px">barrier</text>
+<rect x="361.2" y="440" width="75" height="24" rx="4" class="chip"/>
+<text x="369.2" y="456" class="mono" style="font-size:11px">started W</text>
+<rect x="442.6" y="440" width="75" height="24" rx="4" class="chip"/>
+<text x="450.6" y="456" class="mono" style="font-size:11px">started B</text>
+<rect x="524.0" y="440" width="69" height="24" rx="4" class="chip"/>
+<text x="532.0" y="456" class="mono" style="font-size:11px">result W</text>
+<rect x="598.8" y="440" width="69" height="24" rx="4" class="chip"/>
+<text x="606.8" y="456" class="mono" style="font-size:11px">result B</text>
+<rect x="673.5999999999999" y="440" width="75" height="24" rx="4" class="chip"/>
+<text x="681.5999999999999" y="456" class="mono" style="font-size:11px">started C</text>
+<rect x="754.9999999999999" y="440" width="69" height="24" rx="4" class="chip"/>
+<text x="762.9999999999999" y="456" class="mono" style="font-size:11px">result C</text>
+<rect x="829.7999999999998" y="440" width="36" height="24" rx="4" class="rd"/>
+<text x="837.7999999999998" y="456" class="mono" style="font-size:11px">end</text>
+<text x="32" y="488" class="n">Same runId, same file. Resume copies it to journal.jsonl.bak, then appends a generation. hit and barrier lines record what was reused and why. Schematic.</text>
+<rect x="32" y="516" width="268" height="152" rx="8" class="card"/>
+<text x="48" y="542" class="h">Stable identity</text>
+<text x="48" y="562" class="n mono" style="font-size:11px">path | sha256(content) # occurrence</text>
+<text x="48" y="592" class="l">Independent of response time.</text>
+<text x="48" y="612" class="l">Scopes whose order depends on</text>
+<text x="48" y="632" class="l">timing are flagged racy.</text>
+<rect x="320" y="516" width="268" height="152" rx="8" class="card"/>
+<text x="336" y="542" class="h">Context key</text>
+<text x="336" y="562" class="n mono" style="font-size:11px">working directory + Git commit</text>
+<text x="336" y="592" class="l">Commits made by the run's own</text>
+<text x="336" y="612" class="l">agents do not invalidate it.</text>
+<text x="336" y="632" class="l">A commit made afterwards does.</text>
+<rect x="608" y="516" width="268" height="152" rx="8" class="card"/>
+<text x="624" y="542" class="h">Conservative fallback</text>
+<text x="624" y="562" class="n mono" style="font-size:11px">changed script, args or plan</text>
+<text x="624" y="592" class="l">Rerun at the first overlap with a</text>
+<text x="624" y="612" class="l">writer, until independence can</text>
+<text x="624" y="632" class="l">be shown.</text>
+<rect x="896" y="516" width="268" height="152" rx="8" class="card"/>
+<text x="912" y="542" class="h">Unconfirmed effects</text>
+<text x="912" y="562" class="n mono" style="font-size:11px">crash with a writer in flight</text>
+<text x="912" y="592" class="l">Inspect the changes, then resume</text>
+<text x="912" y="612" class="l">with --acknowledge-unconfirmed.</text>
+<text x="912" y="632" class="l">Effects are never compensated.</text>
+</svg>

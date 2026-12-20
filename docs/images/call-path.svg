@@ -1,0 +1,97 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 860" width="1200" height="860" role="img" aria-labelledby="t d">
+  <title id="t">Anatomy of an agent() call</title>
+  <desc id="d">Sequence of the ten steps of an agent call: bridge, validation and authorization, identity hash, journal lookup with a cache hit branch, concurrency and budget gate, a durable started record, executor run with streamed activity and usage, structured output retries, and the recorded result.</desc>
+  <defs>
+    <marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path d="M0 1 L10 5 L0 9 z" fill="#1f2328"/></marker>
+    <marker id="ahg" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path d="M0 1 L10 5 L0 9 z" fill="#656d76"/></marker>
+    <style>
+      text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; fill: #1f2328; }
+      .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+      .fig { font-size: 13px; font-weight: 700; letter-spacing: .3px; }
+      .sub { font-size: 12.5px; fill: #656d76; }
+      .h { font-size: 13px; font-weight: 700; }
+      .l { font-size: 12.5px; fill: #1f2328; }
+      .n { font-size: 11.5px; fill: #656d76; }
+      .box { fill: #ffffff; stroke: #afb8c1; stroke-width: 1.2; }
+      .life { stroke: #d0d7de; stroke-width: 1.2; stroke-dasharray: 4 4; }
+      .ln { stroke: #1f2328; stroke-width: 1.4; fill: none; }
+      .rt { stroke: #656d76; stroke-width: 1.4; fill: none; stroke-dasharray: 5 4; }
+      .badge { fill: #0969da; }
+      .bt { font-size: 10.5px; font-weight: 700; fill: #ffffff; text-anchor: middle; }
+      .frame { fill: #ddf4ff; fill-opacity: .55; stroke: #54aeff; stroke-width: 1.2; }
+      .warn { fill: #fff8c5; stroke: #d4a72c; stroke-width: 1.1; }
+      .ok { fill: #dafbe1; stroke: #4ac26b; stroke-width: 1.1; }
+    </style>
+  </defs>
+  <rect x=".6" y=".6" width="1198.8" height="858.8" rx="10" fill="#ffffff" stroke="#d0d7de" stroke-width="1.2"/>
+  <text x="32" y="40" class="fig">FIGURE 2</text>
+  <text x="108" y="40" class="fig" style="font-weight:600">Anatomy of an agent() call</text>
+  <text x="32" y="60" class="sub">No agent is launched until the journal line of step 6 is on disk. A cache hit at step 4 skips everything after it.</text>
+
+<rect x="50" y="84" width="140" height="44" rx="6" class="box"/>
+<text x="120" y="104" class="h" text-anchor="middle">Script realm</text>
+<text x="120" y="120" class="n mono" text-anchor="middle">workflow.js</text>
+<line x1="120" y1="128" x2="120" y2="836" class="life"/>
+<rect x="350" y="84" width="140" height="44" rx="6" class="box"/>
+<text x="420" y="104" class="h" text-anchor="middle">Runtime</text>
+<text x="420" y="120" class="n mono" text-anchor="middle">runtime/</text>
+<line x1="420" y1="128" x2="420" y2="836" class="life"/>
+<rect x="650" y="84" width="140" height="44" rx="6" class="box"/>
+<text x="720" y="104" class="h" text-anchor="middle">Journal</text>
+<text x="720" y="120" class="n mono" text-anchor="middle">journal/</text>
+<line x1="720" y1="128" x2="720" y2="836" class="life"/>
+<rect x="870" y="84" width="140" height="44" rx="6" class="box"/>
+<text x="940" y="104" class="h" text-anchor="middle">Executor</text>
+<text x="940" y="120" class="n mono" text-anchor="middle">executor/</text>
+<line x1="940" y1="128" x2="940" y2="836" class="life"/>
+<rect x="1040" y="84" width="140" height="44" rx="6" class="box"/>
+<text x="1110" y="104" class="h" text-anchor="middle">Harness</text>
+<text x="1110" y="120" class="n mono" text-anchor="middle">process</text>
+<line x1="1110" y1="128" x2="1110" y2="836" class="life"/>
+<line x1="120" y1="168" x2="414" y2="168" class="ln" marker-end="url(#ah)"/>
+<text x="270.0" y="160" class="l mono" text-anchor="middle" style="font-size:12px">agent(prompt, opts)</text>
+<circle cx="96" cy="168" r="10" class="badge"/><text x="96" y="172" class="bt">1</text>
+<text x="458" y="184" class="n" style="display:none"></text>
+<path d="M420 212 h34 v22 h-30" class="ln" marker-end="url(#ah)"/>
+<text x="466" y="228" class="l" style="font-size:12.5px">Validate options, authorize executor and model (D5), executor.plan() (D6)</text>
+<circle cx="396" cy="223" r="10" class="badge"/><text x="396" y="227" class="bt">2</text>
+<rect x="906" y="204" width="258" height="34" rx="4" class="warn"/><text x="918" y="221" class="n" style="fill:#7d4e00">Errors throw here, before the journal</text><text x="918" y="234" class="n" style="fill:#7d4e00;display:none"></text>
+<path d="M420 268 h34 v22 h-30" class="ln" marker-end="url(#ah)"/>
+<text x="466" y="284" class="l" style="font-size:12.5px">Identity: path | sha256(prompt, executor, model, schema, ...) # n</text>
+<circle cx="396" cy="279" r="10" class="badge"/><text x="396" y="283" class="bt">3</text>
+<line x1="420" y1="334" x2="714" y2="334" class="ln" marker-end="url(#ah)"/>
+<text x="570.0" y="326" class="l mono" text-anchor="middle" style="font-size:12px">begin(call)</text>
+<circle cx="396" cy="334" r="10" class="badge"/><text x="396" y="338" class="bt">4</text>
+<line x1="720" y1="356" x2="426" y2="356" class="rt" marker-end="url(#ahg)"/>
+<text x="570.0" y="348" class="l mono" text-anchor="middle" style="font-size:12px">hit | live</text>
+<rect x="60" y="372" width="1080" height="62" rx="6" class="frame"/>
+<text x="72" y="389" class="h" style="font-size:11.5px">alt  hit</text><text x="1128" y="389" class="n" text-anchor="end">else live: continue at step 5</text>
+<line x1="420" y1="418" x2="126" y2="418" class="rt" marker-end="url(#ahg)"/>
+<text x="270.0" y="410" class="l mono" text-anchor="middle" style="font-size:12px">recorded result, agent.cached (no agent runs)</text>
+<path d="M420 468 h34 v22 h-30" class="ln" marker-end="url(#ah)"/>
+<text x="466" y="484" class="l" style="font-size:12.5px">Wait for a FIFO slot, then check the output-token budget</text>
+<circle cx="396" cy="479" r="10" class="badge"/><text x="396" y="483" class="bt">5</text>
+<line x1="420" y1="534" x2="714" y2="534" class="ln" marker-end="url(#ah)"/>
+<text x="570.0" y="526" class="l mono" text-anchor="middle" style="font-size:12px">start(call)</text>
+<circle cx="396" cy="534" r="10" class="badge"/><text x="396" y="538" class="bt">6</text>
+<rect x="738" y="548" width="262" height="34" rx="4" class="ok"/><text x="750" y="565" class="n" style="fill:#116329">fsync: the started line is on disk</text><text x="750" y="578" class="n" style="fill:#116329">before the agent can have any effect</text>
+<line x1="420" y1="610" x2="934" y2="610" class="ln" marker-end="url(#ah)"/>
+<text x="680.0" y="602" class="l mono" text-anchor="middle" style="font-size:12px">run(request, ctx)</text>
+<circle cx="396" cy="610" r="10" class="badge"/><text x="396" y="614" class="bt">7</text>
+<line x1="940" y1="636" x2="1104" y2="636" class="ln" marker-end="url(#ah)"/>
+<text x="1025.0" y="628" class="l mono" text-anchor="middle" style="font-size:12px">session or turn</text>
+<line x1="1110" y1="668" x2="946" y2="668" class="rt" marker-end="url(#ahg)"/>
+<text x="1025.0" y="660" class="l mono" text-anchor="middle" style="font-size:12px">activity, usage stream</text>
+<line x1="940" y1="692" x2="426" y2="692" class="rt" marker-end="url(#ahg)"/>
+<text x="680.0" y="684" class="l mono" text-anchor="middle" style="font-size:12px">onActivity, onUsage: agent.activity, agent.usage events</text>
+<path d="M420 718 h34 v22 h-30" class="ln" marker-end="url(#ah)"/>
+<text x="466" y="734" class="l" style="font-size:12.5px">With a schema: validate the output, retry up to 5 times with the error</text>
+<circle cx="396" cy="729" r="10" class="badge"/><text x="396" y="733" class="bt">8</text>
+<line x1="420" y1="764" x2="714" y2="764" class="ln" marker-end="url(#ah)"/>
+<text x="570.0" y="756" class="l mono" text-anchor="middle" style="font-size:12px">record(result)</text>
+<circle cx="396" cy="764" r="10" class="badge"/><text x="396" y="768" class="bt">9</text>
+<line x1="720" y1="812" x2="426" y2="812" class="rt" marker-end="url(#ahg)" style="display:none"/>
+<line x1="420" y1="806" x2="126" y2="806" class="rt" marker-end="url(#ahg)"/>
+<text x="270" y="798" class="l mono" text-anchor="middle" style="font-size:12px">resolve, agent.end</text>
+<circle cx="444" cy="806" r="10" class="badge"/><text x="444" y="810" class="bt">10</text>
+</svg>

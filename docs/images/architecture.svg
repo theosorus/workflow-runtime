@@ -1,89 +1,174 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 400" width="960" height="400" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 760" width="1200" height="760" role="img" aria-labelledby="t d">
+  <title id="t">System architecture of workflow-runtime</title>
+  <desc id="d">A workflow script runs in an isolated node:vm realm. A narrow bridge connects it to the host runtime, which contains the script loader, the orchestrator, the journal, the executor layer, the event stream and telemetry. Executor adapters drive Claude Code, Codex and OpenCode as separate processes. Events stream to clients and traces go to an OTLP collector.</desc>
   <defs>
-    <marker id="a" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto">
-      <path d="M0 0 L10 5 L0 10 z" fill="#58a6ff"/>
-    </marker>
-    <marker id="g" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto">
-      <path d="M0 0 L10 5 L0 10 z" fill="#7ee787"/>
-    </marker>
+    <marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path d="M0 1 L10 5 L0 9 z" fill="#1f2328"/></marker>
+    <marker id="ahb" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path d="M0 1 L10 5 L0 9 z" fill="#0969da"/></marker>
     <style>
-      .flow { stroke-dasharray: 8 6; animation: dash 1.1s linear infinite; }
-      @keyframes dash { to { stroke-dashoffset: -14; } }
-      @media (prefers-reduced-motion: reduce) { .flow { animation: none; } }
+      text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; fill: #1f2328; }
+      .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+      .fig { font-size: 13px; font-weight: 700; letter-spacing: .3px; }
+      .sub { font-size: 12.5px; fill: #656d76; }
+      .h { font-size: 13px; font-weight: 700; }
+      .l { font-size: 12px; fill: #424a53; }
+      .cap { font-size: 10.5px; font-weight: 700; letter-spacing: 1.4px; fill: #656d76; }
+      .box { fill: #ffffff; stroke: #afb8c1; stroke-width: 1.2; }
+      .key { fill: #ddf4ff; stroke: #54aeff; stroke-width: 1.2; }
+      .zone { fill: #f6f8fa; stroke: #d0d7de; stroke-width: 1.2; }
+      .realm { fill: #fff8c5; fill-opacity: .45; stroke: #bf8700; stroke-width: 1.4; stroke-dasharray: 6 4; }
+      .proc { fill: #f6f8fa; stroke: #8c959f; stroke-width: 1.2; stroke-dasharray: 2 4; }
+      .ln { stroke: #1f2328; stroke-width: 1.4; fill: none; }
+      .lb { stroke: #0969da; stroke-width: 1.4; fill: none; stroke-dasharray: 5 4; }
     </style>
   </defs>
 
-  <rect x="1" y="1" width="958" height="398" rx="18" fill="#0d1117" stroke="#30363d" stroke-width="2"/>
+  <rect x=".6" y=".6" width="1198.8" height="758.8" rx="10" fill="#ffffff" stroke="#d0d7de" stroke-width="1.2"/>
 
-  <!-- column titles -->
-  <g font-size="12" font-weight="700" letter-spacing="2" fill="#8b949e" text-anchor="middle">
-    <text x="130" y="40">YOU WRITE</text>
-    <text x="480" y="40">THE RUNTIME DRIVES</text>
-    <text x="830" y="40">AGENTS RUN ON</text>
-  </g>
+  <text x="32" y="40" class="fig">FIGURE 1</text>
+  <text x="108" y="40" class="fig" style="font-weight:600">System architecture</text>
+  <text x="32" y="60" class="sub">One host process. Scripts are untrusted and run in an isolated realm. Harnesses are separate processes.</text>
+
+  <!-- ===== Realm (script) ===== -->
+  <text x="30" y="96" class="cap">SCRIPT REALM</text>
+  <rect x="30" y="106" width="212" height="226" rx="8" class="realm"/>
+  <text x="46" y="132" class="h">Workflow script</text>
+  <text x="46" y="150" class="l">JavaScript, Claude Code format</text>
+  <rect x="46" y="164" width="180" height="82" rx="5" class="box"/>
+  <text x="58" y="186" class="mono l">agent()   parallel()</text>
+  <text x="58" y="204" class="mono l">pipeline()   phase()</text>
+  <text x="58" y="222" class="mono l">workflow()   args</text>
+  <text x="58" y="240" class="mono l">budget</text>
+  <text x="46" y="272" class="l">node:vm context. No fs, shell,</text>
+  <text x="46" y="289" class="l">network, require or import().</text>
+  <text x="46" y="313" class="l" style="fill:#7d4e00">No access to host objects.</text>
+
+  <!-- ===== Host ===== -->
+  <text x="290" y="96" class="cap">HOST PROCESS  ·  workflow-runtime</text>
+  <rect x="290" y="106" width="578" height="524" rx="8" class="zone"/>
+
+  <!-- vm -->
+  <rect x="306" y="124" width="254" height="92" rx="6" class="key"/>
+  <text x="320" y="146" class="h mono">vm/</text>
+  <text x="352" y="146" class="h">Bridge</text>
+  <text x="320" y="166" class="l">bootstrap · sandbox · marshal</text>
+  <text x="320" y="184" class="l">Determinism shims, values copied</text>
+  <text x="320" y="201" class="l">out. One narrow host function.</text>
 
   <!-- script -->
-  <rect x="40" y="62" width="180" height="276" rx="12" fill="#161b22" stroke="#7ee787" stroke-width="2"/>
-  <text x="130" y="90" fill="#7ee787" font-size="14" font-weight="700" text-anchor="middle" font-family="Menlo, Consolas, monospace">workflow.js</text>
-  <g font-family="Menlo, Consolas, monospace" font-size="12" fill="#c9d1d9">
-    <text x="58" y="122"><tspan fill="#ff7b72">phase</tspan>("Plan")</text>
-    <text x="58" y="144"><tspan fill="#ff7b72">await</tspan> agent(...)</text>
-    <text x="58" y="176"><tspan fill="#ff7b72">phase</tspan>("Build")</text>
-    <text x="58" y="198"><tspan fill="#ff7b72">await</tspan> parallel([</text>
-    <text x="70" y="216">() =&gt; agent(...),</text>
-    <text x="70" y="234">() =&gt; agent(...),</text>
-    <text x="58" y="252">])</text>
-    <text x="58" y="284"><tspan fill="#ff7b72">while</tspan> (!ok) {</text>
-    <text x="70" y="302">agent(...)</text>
-    <text x="58" y="320">}</text>
-  </g>
-
-  <!-- script -> runtime -->
-  <path class="flow" d="M222 200 H292" stroke="#58a6ff" stroke-width="3" fill="none" marker-end="url(#a)"/>
+  <rect x="598" y="124" width="254" height="92" rx="6" class="box"/>
+  <text x="612" y="146" class="h mono">script/</text>
+  <text x="672" y="146" class="h">Static analysis</text>
+  <text x="612" y="166" class="l">acorn parse · literal meta</text>
+  <text x="612" y="184" class="l">Rejects import, require, Date.now,</text>
+  <text x="612" y="201" class="l">Math.random. Errors with line:col.</text>
 
   <!-- runtime -->
-  <rect x="294" y="62" width="372" height="276" rx="14" fill="#111a2e" stroke="#58a6ff" stroke-width="2"/>
-  <text x="480" y="92" fill="#79c0ff" font-size="17" font-weight="700" text-anchor="middle">workflow-runtime  ·  dw</text>
+  <rect x="306" y="244" width="254" height="112" rx="6" class="key"/>
+  <text x="320" y="266" class="h mono">runtime/</text>
+  <text x="392" y="266" class="h">Orchestration</text>
+  <text x="320" y="286" class="l">RunContext · async-local scopes</text>
+  <text x="320" y="304" class="l">FIFO semaphore · budget ceiling</text>
+  <text x="320" y="322" class="l">agent · parallel · pipeline · workflow</text>
+  <text x="320" y="340" class="l">git worktree isolation</text>
 
-  <g font-size="13" text-anchor="middle">
-    <rect x="314" y="110" width="160" height="56" rx="10" fill="#0d1117" stroke="#30363d"/>
-    <text x="394" y="134" fill="#e6edf3" font-weight="700">Sandboxed script</text>
-    <text x="394" y="152" fill="#8b949e" font-size="12">Claude Code format</text>
+  <!-- journal -->
+  <rect x="598" y="244" width="254" height="112" rx="6" class="key"/>
+  <text x="612" y="266" class="h mono">journal/</text>
+  <text x="682" y="266" class="h">dw-journal/1</text>
+  <text x="612" y="286" class="l">Append-only JSONL, fsync before</text>
+  <text x="612" y="304" class="l">any agent starts. Run lock.</text>
+  <text x="612" y="322" class="l">Resume by generation, with the</text>
+  <text x="612" y="340" class="l">D15 reuse rule (Figure 3).</text>
 
-    <rect x="486" y="110" width="160" height="56" rx="10" fill="#0d1117" stroke="#30363d"/>
-    <text x="566" y="134" fill="#e6edf3" font-weight="700">Scheduler</text>
-    <text x="566" y="152" fill="#8b949e" font-size="12">parallel · budget · stall</text>
+  <!-- telemetry -->
+  <rect x="306" y="384" width="254" height="92" rx="6" class="box"/>
+  <text x="320" y="406" class="h mono">telemetry/</text>
+  <text x="410" y="406" class="h">Traces</text>
+  <text x="320" y="426" class="l">OTLP spans, OpenInference schema</text>
+  <text x="320" y="444" class="l">Opt-in: set DW_TRACES_ENDPOINT.</text>
+  <text x="320" y="461" class="l">Prompts, replies, tools, tokens.</text>
 
-    <rect x="314" y="178" width="160" height="56" rx="10" fill="#0d1117" stroke="#30363d"/>
-    <text x="394" y="202" fill="#e6edf3" font-weight="700">Journal</text>
-    <text x="394" y="220" fill="#8b949e" font-size="12">resume, reuse answers</text>
+  <!-- events -->
+  <rect x="306" y="504" width="254" height="104" rx="6" class="box"/>
+  <text x="320" y="526" class="h mono">events/</text>
+  <text x="378" y="526" class="h">Typed event stream</text>
+  <text x="320" y="546" class="l">run.start · agent.start · agent.end</text>
+  <text x="320" y="564" class="l">agent.activity · agent.usage</text>
+  <text x="320" y="582" class="l">permission.gap · run.end</text>
+  <text x="320" y="599" class="l">Ordered by (executionId, seq).</text>
 
-    <rect x="486" y="178" width="160" height="56" rx="10" fill="#0d1117" stroke="#30363d"/>
-    <text x="566" y="202" fill="#e6edf3" font-weight="700">Permissions</text>
-    <text x="566" y="220" fill="#8b949e" font-size="12">one policy, gaps reported</text>
+  <!-- executor (tall) -->
+  <rect x="598" y="384" width="254" height="224" rx="6" class="key"/>
+  <text x="612" y="406" class="h mono">executor/</text>
+  <text x="686" y="406" class="h">Harness contract</text>
+  <text x="612" y="424" class="l">authorization (D5) · permission plan (D6)</text>
+  <rect x="612" y="440" width="226" height="36" rx="4" class="box"/><text x="624" y="463" class="l mono">ClaudeCodeExecutor</text>
+  <rect x="612" y="482" width="226" height="36" rx="4" class="box"/><text x="624" y="505" class="l mono">CodexExecutor</text>
+  <rect x="612" y="524" width="226" height="36" rx="4" class="box"/><text x="624" y="547" class="l mono">OpenCodeExecutor</text>
+  <rect x="612" y="566" width="226" height="34" rx="4" class="box" style="stroke-dasharray:4 3"/><text x="624" y="588" class="l mono">FakeExecutor</text>
 
-    <rect x="314" y="246" width="332" height="74" rx="10" fill="#0d1117" stroke="#30363d"/>
-    <text x="480" y="270" fill="#e6edf3" font-weight="700">Harness adapters</text>
-    <text x="480" y="290" fill="#8b949e" font-size="12">each agent picks its harness with dw.executor</text>
-    <text x="480" y="308" fill="#8b949e" font-size="12">plus a fake executor for --simulate</text>
-  </g>
+  <!-- ===== Harness processes ===== -->
+  <text x="912" y="96" class="cap">HARNESS PROCESSES</text>
+  <rect x="912" y="106" width="258" height="524" rx="8" class="proc"/>
+  <text x="928" y="136" class="l">Each agent runs in its own session</text>
+  <text x="928" y="153" class="l">on the harness set by dw.executor.</text>
+  <rect x="928" y="440" width="226" height="36" rx="4" class="box"/><text x="940" y="456" class="h" style="font-size:12px">Claude Code</text><text x="940" y="470" class="l" style="font-size:10.5px">Agent SDK, query() per agent</text>
+  <rect x="928" y="482" width="226" height="36" rx="4" class="box"/><text x="940" y="498" class="h" style="font-size:12px">Codex</text><text x="940" y="512" class="l" style="font-size:10.5px">App Server over stdio</text>
+  <rect x="928" y="524" width="226" height="36" rx="4" class="box"/><text x="940" y="540" class="h" style="font-size:12px">OpenCode</text><text x="940" y="554" class="l" style="font-size:10.5px">opencode serve, session per agent</text>
+  <rect x="928" y="566" width="226" height="34" rx="4" class="box" style="stroke-dasharray:4 3"/><text x="940" y="587" class="l" style="font-size:10.5px">In-process, no model call</text>
 
-  <!-- runtime -> harnesses -->
-  <path class="flow" d="M668 112 H748" stroke="#58a6ff" stroke-width="3" fill="none" marker-end="url(#a)"/>
-  <path class="flow" d="M668 200 H748" stroke="#58a6ff" stroke-width="3" fill="none" marker-end="url(#a)"/>
-  <path class="flow" d="M668 288 H748" stroke="#58a6ff" stroke-width="3" fill="none" marker-end="url(#a)"/>
+  <!-- ===== Left column: collector ===== -->
+  <text x="30" y="388" class="cap">OBSERVABILITY</text>
+  <rect x="30" y="398" width="212" height="78" rx="6" class="box"/>
+  <text x="46" y="422" class="h">OTLP collector</text>
+  <text x="46" y="442" class="l">e.g. Phoenix, any OTLP</text>
+  <text x="46" y="460" class="l">receiver</text>
 
-  <g font-size="15" font-weight="700" text-anchor="middle">
-    <rect x="750" y="82" width="160" height="60" rx="12" fill="#161b22" stroke="#d97757" stroke-width="2"/>
-    <text x="830" y="118" fill="#d97757">Claude Code</text>
-    <rect x="750" y="170" width="160" height="60" rx="12" fill="#161b22" stroke="#8c9bff" stroke-width="2"/>
-    <text x="830" y="206" fill="#8c9bff">Codex</text>
-    <rect x="750" y="258" width="160" height="60" rx="12" fill="#161b22" stroke="#e6edf3" stroke-width="2"/>
-    <text x="830" y="294" fill="#e6edf3">OpenCode</text>
-  </g>
+  <!-- ===== Clients ===== -->
+  <text x="290" y="662" class="cap">CLIENTS</text>
+  <rect x="290" y="672" width="180" height="54" rx="6" class="box"/>
+  <text x="304" y="695" class="h">Terminal Studio</text>
+  <text x="304" y="713" class="l">full screen, mouse</text>
+  <rect x="490" y="672" width="180" height="54" rx="6" class="box"/>
+  <text x="504" y="695" class="h mono">dw</text>
+  <text x="530" y="695" class="h">CLI</text>
+  <text x="504" y="713" class="l">human · json · ndjson</text>
+  <rect x="690" y="672" width="178" height="54" rx="6" class="box"/>
+  <text x="704" y="695" class="h">Mac app</text>
+  <text x="704" y="713" class="l">workflow-app, via dw</text>
 
-  <!-- events to clients -->
-  <path d="M480 340 V362" stroke="#7ee787" stroke-width="2" fill="none" marker-end="url(#g)"/>
-  <rect x="214" y="364" width="532" height="26" rx="13" fill="#0d1117" stroke="#7ee787"/>
-  <text x="480" y="382" fill="#7ee787" font-size="12" font-weight="700" text-anchor="middle">events (NDJSON)  →  terminal Studio · CLI · Mac app · your client</text>
+  <!-- ===== Arrows ===== -->
+  <!-- realm -> bridge -->
+  <path d="M242 170 H304" class="ln" marker-end="url(#ah)"/>
+  <text x="248" y="160" class="l mono" style="font-size:10.5px">bridge</text>
+  <!-- vm -> runtime -->
+  <path d="M433 216 V242" class="ln" marker-end="url(#ah)"/>
+  <!-- script/ -> vm (load) -->
+  <path d="M598 170 H562" class="ln" marker-end="url(#ah)"/>
+  <text x="564" y="160" class="l mono" style="font-size:10.5px">load</text>
+  <!-- runtime <-> journal -->
+  <path d="M562 300 H596" class="ln" marker-end="url(#ah)"/>
+  <path d="M596 316 H564" class="ln" marker-end="url(#ah)"/>
+  <!-- runtime -> executor -->
+  <path d="M560 340 H580 V440 H596" class="ln" marker-end="url(#ah)"/>
+  <!-- runtime -> events, telemetry (emit) -->
+  <path d="M433 356 V382" class="lb" marker-end="url(#ahb)"/>
+  <path d="M560 352 H569 V556 H562" class="lb" marker-end="url(#ahb)"/>
+  <!-- telemetry -> collector -->
+  <path d="M304 430 H244" class="lb" marker-end="url(#ahb)"/>
+  <!-- events -> clients -->
+  <path d="M433 608 V636 H380 V670" class="lb" marker-end="url(#ahb)"/>
+  <path d="M433 636 H580 V670" class="lb" marker-end="url(#ahb)"/>
+  <path d="M433 636 H779 V670" class="lb" marker-end="url(#ahb)"/>
+
+  <!-- executor -> harnesses -->
+  <path d="M838 458 H926" class="ln" marker-end="url(#ah)"/>
+  <path d="M838 500 H926" class="ln" marker-end="url(#ah)"/>
+  <path d="M838 542 H926" class="ln" marker-end="url(#ah)"/>
+
+  <!-- legend -->
+  <path d="M912 672 H952" class="ln" marker-end="url(#ah)"/>
+  <text x="962" y="676" class="l">call, data</text>
+  <path d="M912 700 H952" class="lb" marker-end="url(#ahb)"/>
+  <text x="962" y="704" class="l">events, traces (out only)</text>
 </svg>
