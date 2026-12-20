@@ -92,7 +92,7 @@ export class Scope {
 
   /**
    * Notes an operation issued at `epoch` (the run's count of finished live
-   * agents). Same rule as research/q3-journal/journal-sim.mjs: if another
+   * agents). Same rule as the journal simulation: if another
    * operation of this scope is still in flight and time has passed since the
    * last issue, the order of operations in this scope depends on response
    * times. The simulation applies it to agent calls; it is applied here to

@@ -5,3 +5,14 @@ dist/
 .env
 .env.*
 !.env.example
+
+# Local working notes and experiments, kept out of the repository
+research/
+docs/prior-art/
+docs/revue-noyau.md
+docs/audit-boucle-runtime.md
+docs/amelioration-continue.md
+docs/idees-a-reprendre.md
+scripts/improve-runtime.ts
+workflows/runtime-improvement.workflow.js
+tests/runtime-improvement.test.ts

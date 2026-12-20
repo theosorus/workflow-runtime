@@ -1,10 +1,10 @@
 <!DOCTYPE html>
-<html lang="fr">
+<html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Reprise d'un workflow</title>
-<meta name="claude:search" content="Schéma interactif qui explique comment un runtime de dynamic workflows reprend un run depuis son journal. On clique un agent d'un pipeline pour le modifier et on voit lesquels sont relancés et pourquoi, puis on compare l'identification des appels par rang de lancement et par place dans la structure. Fond vert profond, cartes blanches, corail pour ce qui est relancé.">
+<title>Resuming a workflow</title>
+<meta name="claude:search" content="Interactive diagram explaining how a dynamic workflows runtime resumes a run from its journal. Click an agent in a pipeline to edit it and see which ones are rerun and why, then compare call identification by launch rank and by place in the structure. Deep green background, white cards, coral for what is rerun.">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Inter+Tight:wght@600;700&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
 <style>
@@ -80,66 +80,66 @@ button:focus-visible{outline:3px solid var(--coral);outline-offset:2px}
 
 <section class="band top">
 <div class="wrap">
-<h1>Reprise d'un workflow</h1>
-<p class="lead">Le journal garde le résultat de chaque agent. À la reprise, on réutilise ce qui est encore valable et on relance le reste.</p>
+<h1>Resuming a workflow</h1>
+<p class="lead">The journal keeps the result of each agent. On resume, what is still valid is reused and the rest is rerun.</p>
 <figure>
 <div class="bar">
 <span class="lab">Permissions</span>
 <div class="seg" role="group" aria-label="Permissions">
-<button type="button" id="pk" aria-pressed="true">connues</button>
-<button type="button" id="pu" aria-pressed="false">inconnues</button>
+<button type="button" id="pk" aria-pressed="true">known</button>
+<button type="button" id="pu" aria-pressed="false">unknown</button>
 </div>
-<button type="button" class="btn" id="reset" style="background:transparent;color:#f2f8f4;border-color:#7fa79b">Tout en cache</button>
+<button type="button" class="btn" id="reset" style="background:transparent;color:#f2f8f4;border-color:#7fa79b">All cached</button>
 <span class="count" id="cnt1"></span>
 </div>
-<div class="grid" id="g" aria-label="Pipeline de 3 fichiers en 3 étapes"></div>
-<div class="tlh">Ordre de démarrage dans le run d'origine</div>
+<div class="grid" id="g" aria-label="Pipeline of 3 files in 3 stages"></div>
+<div class="tlh">Start order in the original run</div>
 <div class="tl" id="tl"></div>
 <div class="legend">
-<span><i class="sw-cache"></i>réutilisé depuis le cache</span>
-<span><i class="sw-mod"></i>modifié</span>
-<span><i class="sw-dep"></i>relancé : reçoit un nouveau résultat</span>
-<span><i class="sw-after"></i>relancé : a démarré après un écrivain relancé</span>
+<span><i class="sw-cache"></i>reused from the cache</span>
+<span><i class="sw-mod"></i>edited</span>
+<span><i class="sw-dep"></i>rerun: receives a new result</span>
+<span><i class="sw-after"></i>rerun: started after a rerun writer</span>
 </div>
-<figcaption>Clique un agent pour le modifier. Audit et vérif lisent seulement ; fix écrit dans les fichiers.</figcaption>
+<figcaption>Click an agent to edit it. Audit and verify only read; fix writes to the files.</figcaption>
 </figure>
 </div>
 </section>
 
 <section class="band">
 <div class="wrap">
-<h2>Pourquoi pas le rang de lancement</h2>
-<p class="sub">Le même pipeline, reprise sans rien modifier. Chaque appel de la reprise cherche son résultat dans le journal.</p>
+<h2>Why not the launch rank</h2>
+<p class="sub">The same pipeline, resumed with nothing edited. Each call of the resume looks up its result in the journal.</p>
 <figure>
 <div class="bar">
-<span class="lab">Identité d'un appel</span>
-<div class="seg" role="group" aria-label="Identité d'un appel" style="border-color:var(--line)">
-<button type="button" id="mr" aria-pressed="true">rang de lancement</button>
-<button type="button" id="mp" aria-pressed="false">place dans la structure</button>
+<span class="lab">Call identity</span>
+<div class="seg" role="group" aria-label="Call identity" style="border-color:var(--line)">
+<button type="button" id="mr" aria-pressed="true">launch rank</button>
+<button type="button" id="mp" aria-pressed="false">place in the structure</button>
 </div>
-<button type="button" class="btn" id="shuf">Autres temps de réponse</button>
+<button type="button" class="btn" id="shuf">Other response times</button>
 <span class="count" id="cnt2"></span>
 </div>
-<div class="gantt" id="gantt" aria-label="Chronologie du run d'origine"></div>
+<div class="gantt" id="gantt" aria-label="Timeline of the original run"></div>
 <div class="match lines">
-<div class="col"><h3>Journal du run d'origine</h3><div id="jl"></div></div>
+<div class="col"><h3>Journal of the original run</h3><div id="jl"></div></div>
 <div class="col"><h3></h3><svg id="sv" preserveAspectRatio="none" aria-hidden="true"></svg></div>
-<div class="col"><h3>Reprise : appels demandés</h3><div id="rl"></div></div>
+<div class="col"><h3>Resume: calls requested</h3><div id="rl"></div></div>
 </div>
-<figcaption>À la reprise, les résultats en cache reviennent tout de suite, donc les fix partent dans l'ordre a, b, c. Par rang, l'appel n° 4 tombe sur le fix qui avait démarré 4e à l'origine.</figcaption>
+<figcaption>On resume, cached results come back immediately, so the fix calls start in the order a, b, c. By rank, call no. 4 lands on the fix that had started 4th originally.</figcaption>
 </figure>
-<p class="foot">Mesures et simulation : workflow-runtime, research/q3-journal. Décision : D15.</p>
+<p class="foot">Decision: D15.</p>
 </div>
 </section>
 
 <script>
 {
 const ITEMS = ['a', 'b', 'c'];
-const STAGES = ['audit', 'fix', 'vérif'];
+const STAGES = ['audit', 'fix', 'verify'];
 const WRITES = [false, true, false];
 
 // ---- Part 1: what is rerun when an agent is edited ----
-const ORDER = ['audit a', 'audit b', 'audit c', 'fix b', 'fix c', 'vérif b', 'fix a', 'vérif c', 'vérif a'];
+const ORDER = ['audit a', 'audit b', 'audit c', 'fix b', 'fix c', 'verify b', 'fix a', 'verify c', 'verify a'];
 const N = [];
 ITEMS.forEach((it, i) => STAGES.forEach((st, s) => {
   const name = `${st} ${it}`;
@@ -168,7 +168,7 @@ function compute() {
   return { R, wall: wall === Infinity ? null : wall };
 }
 
-const WHY = { mod: 'modifié', dep: 'nouveau résultat en entrée', after: "démarré après l'écrivain", cache: 'cache' };
+const WHY = { mod: 'edited', dep: 'new input result', after: 'started after the writer', cache: 'cache' };
 const g = document.getElementById('g');
 const tl = document.getElementById('tl');
 const cnt1 = document.getElementById('cnt1');
@@ -176,12 +176,12 @@ const cnt1 = document.getElementById('cnt1');
 function draw1() {
   const { R, wall } = compute();
   const cls = (n) => (edited ? R.get(n.name) || 'cache' : '');
-  let h = '<span></span>' + STAGES.map((s, k) => `<span class="hd">${s}${WRITES[k] ? ' (écrit)' : ' (lit)'}</span>`).join('');
+  let h = '<span></span>' + STAGES.map((s, k) => `<span class="hd">${s}${WRITES[k] ? ' (writes)' : ' (reads)'}</span>`).join('');
   ITEMS.forEach((it, i) => {
     h += `<span class="it">${it}</span>`;
     h += N.filter((n) => n.i === i).map((n) => {
       const c = cls(n);
-      const kind = known ? (n.w ? 'écrit' : 'lecture seule') : 'écrit ? inconnu';
+      const kind = known ? (n.w ? 'writes' : 'read-only') : 'writes? unknown';
       return `<button type="button" class="node s${n.s} ${c}" data-n="${n.name}" aria-pressed="${edited === n.name}"><span class="n">${n.name}<span class="seq">#${n.seq}</span></span><span class="k">${kind}</span>${c ? `<span class="why">${WHY[c]}</span>` : ''}</button>`;
     }).join('');
   });
@@ -190,10 +190,10 @@ function draw1() {
   tl.innerHTML = sorted.map((n) => {
     const c = cls(n);
     const cell = `<div class="c ${c}"><b>#${n.seq}</b>${n.name}</div>`;
-    return wall === n.seq ? cell + '<div class="wall">barrière</div>' : cell;
+    return wall === n.seq ? cell + '<div class="wall">barrier</div>' : cell;
   }).join('');
   const k = edited ? R.size : 0;
-  cnt1.textContent = edited ? `${k} relancé${k > 1 ? 's' : ''} sur 9` : '9 sur 9 en cache';
+  cnt1.textContent = edited ? `${k} of 9 rerun` : '9 of 9 cached';
 }
 
 g.addEventListener('click', (e) => {
@@ -241,11 +241,11 @@ function draw2() {
   let diverged = false;
   let wasted = 0;
   const res = REPLAY.map((name, k) => {
-    if (byPlace) return { name, ok: true, to: J.findIndex((x) => x.name === name), st: 'retrouvé' };
+    if (byPlace) return { name, ok: true, to: J.findIndex((x) => x.name === name), st: 'found' };
     const same = J[k].name === name;
-    let st = 'retrouvé';
-    if (!same) { diverged = true; st = 'pas le même appel'; }
-    else if (diverged) st = "après l'écart";
+    let st = 'found';
+    if (!same) { diverged = true; st = 'not the same call'; }
+    else if (diverged) st = 'after the divergence';
     const ok = same && !diverged;
     if (!ok) wasted++;
     return { name, ok, to: k, st };
@@ -263,7 +263,7 @@ function draw2() {
     const col = r.ok ? '#3f8f6b' : '#ff6f59';
     return `<line x1="100" y1="${y2}" x2="0" y2="${y1}" stroke="${col}" stroke-width="2.5" vector-effect="non-scaling-stroke"${r.ok ? '' : ' stroke-dasharray="6 4"'}/>`;
   }).join('');
-  document.getElementById('cnt2').textContent = `${wasted} relancé${wasted > 1 ? 's' : ''} pour rien sur 9`;
+  document.getElementById('cnt2').textContent = `${wasted} of 9 rerun for nothing`;
 }
 
 const mr = document.getElementById('mr');

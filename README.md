@@ -184,8 +184,5 @@ The design documents are written in French.
 | [`docs/decisions.md`](docs/decisions.md) | What is decided |
 | [`docs/open-questions.md`](docs/open-questions.md) | What is still open |
 | [`docs/i18n.md`](docs/i18n.md) | Languages, localized descriptors, client integration |
-| [`docs/prior-art/`](docs/prior-art) | Analyses of existing projects |
-
-The `research/` folder holds reproducible experiments that settled open questions. It is not runtime code.
 
 The graphical client lives in its own repository: [`workflow-app`](../workflow-app).

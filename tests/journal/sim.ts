@@ -1,4 +1,4 @@
-// Port of research/q3-journal/journal-sim.mjs onto the real runtime: same
+// Simulation of journal resume on the real runtime: same
 // shapes, same edits, same latency and result functions, same "exposed
 // reuse" oracle. The oracle reads the original journal file and a trace of
 // the resumed run; it does not use the scheduler's internals.

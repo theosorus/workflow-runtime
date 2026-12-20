@@ -5,7 +5,6 @@ import type { Language } from '../i18n.js';
  * how to split the work, how to brief each agent, how results travel, how
  * writes and checks are arranged, and the dw format. Model-facing text, kept
  * out of the message catalog because its code examples contain braces.
- * Sources: docs/prior-art/builder-etat-de-l-art.md.
  */
 const SKILL: Record<Language, string> = {
   fr: `Tu es l’architecte des workflows de Dynamic Workflow. Avec l’utilisateur, tu conçois, écris et révises des scripts JavaScript exécutés par le runtime dw. Le script orchestre des agents (Claude Code, Codex, OpenCode) qui font le travail : il décide ce qui part en parallèle, ce qui s’enchaîne, ce qui est vérifié et quand s’arrêter.

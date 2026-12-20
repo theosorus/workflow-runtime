@@ -1,172 +1,172 @@
-# Décisions
+# Decisions
 
-Ce qui est décidé. Une décision ne change que par une nouvelle entrée datée qui la remplace. Les propositions encore en discussion sont dans `open-questions.md`.
+What is decided. A decision only changes through a new dated entry that replaces it. Proposals still under discussion are in `open-questions.md`.
 
-## D1. Le runtime est le nôtre
+## D1. The runtime is ours
 
-2026-12-15. Le runtime exécute lui-même les scripts et lance les harnais. Il ne pilote pas le runtime de Claude Code.
+2026-12-15. The runtime runs the scripts and launches the harnesses itself. It does not drive the Claude Code runtime.
 
-Raison : piloter Claude Code en ferait l'exécuteur de chaque agent. On perdrait le choix du harnais par agent, le budget strict et l'observation du run de l'intérieur.
+Reason: driving Claude Code would make it the executor of every agent. We would lose the choice of harness per agent, the strict budget and the ability to observe the run from the inside.
 
-## D2. Compatible avec le format Claude Code, au moins au début
+## D2. Compatible with the Claude Code format, at least at first
 
-2026-12-15. Un script de workflow Claude Code tourne sans modification. Une spec propre au projet viendra peut-être ensuite.
+2026-12-15. A Claude Code workflow script runs without modification. A spec specific to the project may come later.
 
-Raison : le but est de reprendre l'idée des workflows de Claude Code et de l'ouvrir. Référence : `claude-code-compat.md`.
+Reason: the goal is to take the idea of Claude Code workflows and open it up. Reference: `claude-code-compat.md`.
 
-## D3. Deux repos : runtime et app
+## D3. Two repos: runtime and app
 
-2026-12-15. `workflow-runtime` (le gros du projet, construit en premier) et `workflow-app` (l'app Mac, construite ensuite).
+2026-12-15. `workflow-runtime` (most of the project, built first) and `workflow-app` (the Mac app, built afterwards).
 
-Raison : l'app est un client parmi d'autres. Un runtime enfermé dans l'app serait inutilisable sans elle, ce qui contredit l'idée d'ouvrir.
+Reason: the app is one client among others. A runtime locked inside the app would be unusable without it, which contradicts the idea of opening things up.
 
-## D4. Trois harnais en V1
+## D4. Three harnesses in V1
 
-2026-12-15. Claude Code, Codex, OpenCode. Rien d'autre pour commencer.
+2026-12-15. Claude Code, Codex, OpenCode. Nothing else to start with.
 
-## D5. Harnais et modèles autorisés configurables
+## D5. Configurable harnesses and allowed models
 
-2026-12-15. L'utilisateur choisit quels harnais sont disponibles et, pour chacun, quels modèles. Ni le builder ni un run ne peuvent en sortir.
+2026-12-15. The user chooses which harnesses are available and, for each one, which models. Neither the builder nor a run can go outside them.
 
-## D6. Permissions : une couche abstraite, des trous visibles
+## D6. Permissions: one abstract layer, visible gaps
 
-2026-12-15. Les permissions et la comptabilité des tokens ne s'expriment pas pareil d'un harnais à l'autre (par exemple `allowedTools` côté Claude, modes de sandbox côté Codex). La gestion fine des permissions est une couche abstraite traduite vers chaque harnais. Ce qu'un harnais ne sait pas appliquer est signalé, jusque dans l'UI.
+2026-12-15. Permissions and token accounting are not expressed the same way from one harness to another (for example `allowedTools` on the Claude side, sandbox modes on the Codex side). Fine-grained permission handling is an abstract layer translated to each harness. What a harness cannot enforce is reported, all the way up to the UI.
 
-## D7. Budget fin
+## D7. Fine-grained budget
 
-2026-12-15. Au minimum un plafond total par workflow. Unité et granularité plus fine : `open-questions.md`, Q11 et Q12.
+2026-12-15. At minimum a total cap per workflow. Unit and finer granularity: `open-questions.md`, Q11 and Q12.
 
-## D8. Directives de taille
+## D8. Size directives
 
-2026-12-15. Quatre valeurs : `unrestricted` (pas de consigne), `small`, `medium`, `large`. Seuils exacts à confirmer : `open-questions.md`, Q10.
+2026-12-15. Four values: `unrestricted` (no guidance), `small`, `medium`, `large`. Exact thresholds to be confirmed: `open-questions.md`, Q10.
 
-## D9. Le builder
+## D9. The builder
 
-2026-12-15. La création assistée par IA passe par un agent dédié, doté d'un skill qui lui donne un savoir-faire complet sur l'écriture de workflows. L'utilisateur choisit son modèle. Le besoin se précise dès le départ par des cases à cocher, dont une option "pose-moi des questions pour clarifier le besoin".
+2026-12-15. AI-assisted creation goes through a dedicated agent, equipped with a skill that gives it complete know-how on writing workflows. The user chooses its model. The need is clarified from the start with checkboxes, including an option "ask me questions to clarify the need".
 
-## D10. Le script JS est la source de vérité
+## D10. The JS script is the source of truth
 
-2026-12-15. Derrière chaque workflow il y a le script JS qui le pilote. Une modification faite dans l'interface modifie le script.
+2026-12-15. Behind every workflow there is the JS script that drives it. A change made in the interface modifies the script.
 
-## D11. Déterminisme
+## D11. Determinism
 
-2026-12-15. Découle de D2. Dans un script, `Date.now()`, `Math.random()` et `new Date()` sans argument lèvent une erreur. Le temps passe par `args`. Un run relancé refait les mêmes appels.
+2026-12-15. Follows from D2. In a script, `Date.now()`, `Math.random()` and `new Date()` without an argument throw an error. Time goes through `args`. A rerun run makes the same calls again.
 
-## D12. Local, avec une app Mac
+## D12. Local, with a Mac app
 
-2026-12-15. Tout tourne en local. Le client principal est une app Mac.
+2026-12-15. Everything runs locally. The main client is a Mac app.
 
 ## D13. TypeScript
 
-2026-12-15. Le runtime est écrit en TypeScript. Plateforme d'exécution et forme de distribution : `open-questions.md`, Q1.
+2026-12-15. The runtime is written in TypeScript. Execution platform and distribution form: `open-questions.md`, Q1.
 
-## D14. On repart de zéro
+## D14. Starting from scratch
 
-2026-12-15. Le runtime est écrit de zéro, sans partir de `@fish59fish/dynamic-workflows`. Ses bonnes idées sont notées dans `idees-a-reprendre.md`.
+2026-12-15. The runtime is written from scratch, without starting from `@fish59fish/dynamic-workflows`. Its good ideas were noted and carried over into the design.
 
-Raison : cœur centré sur Pi, liste de harnais fermée, adaptateurs CLI lancés une fois, budgets souples, écarts avec le format Claude Code, dépôt introuvable. Analyse : `prior-art/fish-dynamic-workflows.md`.
+Reason: a core centered on Pi, a closed list of harnesses, CLI adapters launched once, soft budgets, deviations from the Claude Code format, repository impossible to find.
 
-## D15. Identité des appels et invalidation du journal
+## D15. Call identity and journal invalidation
 
-2026-12-15. Un appel est identifié par sa place dans la structure du script (portée), le hash de son contenu et son numéro d'occurrence dans la portée, jamais par son rang de lancement. Le journal enregistre aussi l'ordre de démarrage d'origine et le chemin lisible de chaque appel. À la reprise, le cache est rendu dans l'ordre de démarrage d'origine. Un agent capable d'écrire qui doit tourner (modifié, nouveau, inachevé, retiré) invalide tout ce qui avait démarré après lui dans le run d'origine ; un agent garanti en lecture seule par la couche de permissions n'invalide que les appels dont le contenu change.
+2026-12-15. A call is identified by its place in the structure of the script (scope), the hash of its content and its occurrence number within the scope, never by its launch rank. The journal also records the original start order and the readable path of each call. On resume, the cache is served in the original start order. A writing-capable agent that has to run (modified, new, unfinished, removed) invalidates everything that had started after it in the original run; an agent guaranteed read-only by the permissions layer only invalidates the calls whose content changes.
 
-Raison : un rang de lancement dépend des temps de réponse (mesuré sur fish : une reprise à l'identique relance presque tout après la première étape d'un pipeline). Claude Code est passé lui-même à une identité par lignée (mesuré sur la version 2.1.347). La règle "tout ce qui suit est relancé" vient des effets de bord des agents ; elle n'est sûre que lue dans la chronologie d'origine (simulation : la lignée avec l'ordre de la reprise réutilise des résultats exposés quand un écrivain change). Détail, mesures et limites : `research/q3-journal/README.md`.
+Reason: a launch rank depends on response times (measured on fish: an identical resume reruns almost everything after the first step of a pipeline). Claude Code itself moved to lineage-based identity (measured on version 2.1.347). The rule "everything that follows is rerun" comes from the side effects of agents; it is only safe when read in the original chronology (simulation: lineage with the resume order reuses exposed results when a writer changes). Measurements were done on a fish engine with a fake harness.
 
-## D16. Plateforme et distribution
+## D16. Platform and distribution
 
-2026-12-15. Node 22 ou plus, TypeScript strict en modules ES. Le runtime est un paquet npm (`workflow-runtime`, nom provisoire, non publié) avec un CLI `dw`. Le serveur local viendra après le noyau. Outillage de départ : `tsc` et `vitest`.
+2026-12-15. Node 22 or later, strict TypeScript in ES modules. The runtime is an npm package (`workflow-runtime`, provisional name, not published) with a `dw` CLI. The local server will come after the core. Starting tooling: `tsc` and `vitest`.
 
-Raison : les scripts sont du JavaScript exécuté en sandbox, et Claude Code comme OpenCode ont un SDK TypeScript.
+Reason: scripts are JavaScript executed in a sandbox, and both Claude Code and OpenCode have a TypeScript SDK.
 
-## D17. Sandbox des scripts : node:vm
+## D17. Script sandbox: node:vm
 
-2026-12-15. Les scripts tournent dans `node:vm`, qui assure le déterminisme (D11) mais n'est pas une frontière de sécurité. Les scripts sont considérés comme du code de confiance. `isolated-vm` ou un sandbox système seront étudiés si des scripts non fiables doivent tourner.
+2026-12-15. Scripts run in `node:vm`, which ensures determinism (D11) but is not a security boundary. Scripts are considered trusted code. `isolated-vm` or an OS-level sandbox will be studied if untrusted scripts have to run.
 
-## D18. Harnais prioritaires : Claude Code et OpenCode
+## D18. Priority harnesses: Claude Code and OpenCode
 
-2026-12-15. Les deux premiers adaptateurs sont Claude Code (format de référence) et OpenCode ; Codex vient ensuite. Les adaptateurs passent par les SDK plutôt que par un CLI lancé une fois, pour avoir les événements et l'usage en streaming (budget strict, flux d'activité).
+2026-12-15. The first two adapters are Claude Code (reference format) and OpenCode; Codex comes next. Adapters go through the SDKs rather than a CLI launched once, to get events and usage in streaming (strict budget, activity stream).
 
-Raison : OpenCode donne accès à des tokens peu chers, idéal pour faire tourner de vrais workflows pendant le développement.
+Reason: OpenCode gives access to cheap tokens, ideal for running real workflows during development.
 
-## D19. Extensions du format sous `dw` (provisoire)
+## D19. Format extensions under `dw` (provisional)
 
-2026-12-15. Les options propres au runtime vivent sous une seule clé de `agent()` : `agent(prompt, { ..., dw: { executor, permissions } })`. Les options de Claude Code gardent leur sens. Provisoire : à revoir avec la future spec (R3).
+2026-12-15. Options specific to the runtime live under a single key of `agent()`: `agent(prompt, { ..., dw: { executor, permissions } })`. Claude Code options keep their meaning. Provisional: to be reviewed with the future spec (R3).
 
-## D20. Builder conversationnel dans le CLI
+## D20. Conversational builder in the CLI
 
-2026-12-16. `dw builder` reçoit la discussion et le script courant à chaque tour. Le runtime confie la rédaction à un agent dédié, vérifie les propositions avec son analyseur et renvoie le message et le script au client. Le client garde la discussion et décide quand appliquer une proposition.
+2026-12-16. `dw builder` receives the discussion and the current script on every turn. The runtime hands the writing to a dedicated agent, checks the proposals with its analyzer and returns the message and the script to the client. The client keeps the discussion and decides when to apply a proposal.
 
-Raison : une seule clé limite le risque de collision avec une future option de Claude Code (Q7).
+Reason: a single key limits the risk of collision with a future Claude Code option (Q7).
 
-## D21. `dw.harness`, contrôle au chargement et corrections du Builder
+## D21. `dw.harness`, load-time checks and Builder fixes
 
-2026-12-17. Cette décision affine D19 et D20.
+2026-12-17. This decision refines D19 and D20.
 
-- `dw.executor` reste le nom canonique. `dw.harness` est accepté comme alias et `dw.executor` prévaut si les deux sont présents. L’identifiant `claude` désigne `claude-code`. Le journal et le graphe ne voient que la forme canonique.
-- Les options `dw` littérales sont vérifiées au chargement du script (`check`, `graph`, `run`, Builder), avec la ligne et une suggestion. Les valeurs calculées restent vérifiées à l’appel. Les identifiants de harnais ne sont vérifiés que si l’appelant fournit la liste des harnais connus, ce que fait le CLI.
-- Les événements d’un appel indiquent le nœud du graphe statique dont il vient (`call.node`).
-- Le Builder respecte les harnais nommés par l’utilisateur, agent par agent, et fait corriger lui-même un script refusé, deux fois au maximum. Sans `--model`, il utilise le modèle par défaut du harnais.
-- Le journal garde la cause de l’échec d’un run.
-- À la reprise, la politique de modèles compte appel par appel. Autoriser un harnais de plus ou confier un agent à un autre harnais ne relance que les appels concernés.
+- `dw.executor` remains the canonical name. `dw.harness` is accepted as an alias and `dw.executor` wins if both are present. The identifier `claude` designates `claude-code`. The journal and the graph only see the canonical form.
+- Literal `dw` options are checked when the script is loaded (`check`, `graph`, `run`, Builder), with the line and a suggestion. Computed values are still checked at call time. Harness identifiers are only checked if the caller provides the list of known harnesses, which the CLI does.
+- The events of a call indicate the static graph node it comes from (`call.node`).
+- The Builder respects the harnesses named by the user, agent by agent, and has a rejected script fixed by itself, twice at most. Without `--model`, it uses the harness default model.
+- The journal keeps the cause of a run's failure.
+- On resume, the model policy counts call by call. Allowing one more harness or handing an agent to another harness only reruns the calls concerned.
 
-- OpenCode : pendant un run, personne ne peut répondre à une demande d’approbation. Une règle `ask` de l’agent devient donc `deny`. Une demande rejetée terminait le tour sans réponse, alors qu’un refus par règle est une erreur que l’agent lit et contourne. Les outils perdus de cette façon sont signalés (`APPROVAL_DENIED`).
-- Une connexion perdue avec le fournisseur a le code `PROVIDER`, pas `AGENT_ERROR`.
-- Dans le graphe, un `label` calculé garde son texte et nomme ses variables, par exemple `Auditer {fichier}`.
-- `allowedHarnesses` dans la requête du Builder : les harnais choisis dans l’interface sont une règle, pas une phrase du texte. Le runtime la donne au Builder puis la vérifie sur chaque `agent()` du script proposé : harnais absent, calculé ou exclu (`HARNESS_NOT_ALLOWED`). Les corrections automatiques s’appliquent. Un script qui garde un harnais exclu n’est jamais transmis, car au lancement le script suffit à autoriser ses harnais (A14 de l’app).
-- Worktree et dossier sans Git : l’aperçu du Builder dit si le dossier est un dépôt Git et nomme les dépôts qu’il contient. Un `isolation: "worktree"` proposé hors d’un dépôt est refusé à la vérification et corrigé. Constaté le 2026-12-18 : un espace de travail qui regroupe deux dépôts a fait échouer l’agent d’implémentation après 2 minutes d’analyse.
-- OpenCode : « This model is not available in your subscription tier » a le code `MODEL`, pas `AUTH`. La clé fonctionne, c’est le modèle qui n’est pas inclus chez ce fournisseur (constaté le 2026-12-18 avec `mistral/mistral-5-flash`, alors que `openrouter/mistralai/mistral-5-flash` répondait). Le Builder prend le modèle par défaut du harnais quand un nom de modèle correspond à plusieurs fournisseurs.
-- `dw builder --cwd` : le Builder lit le projet avant de proposer. Le runtime joint à chaque tour un aperçu borné (arborescence selon `.gitignore`, instructions, manifestes, état Git, aucun contenu de secret) et donne au Builder `glob` pour explorer la structure. Le Builder conçoit, il ne diagnostique pas : il ne lit pas le code, ce travail revient aux agents du workflow (choix de l’utilisateur, 2026-12-18). Codex ne sait pas restreindre ses outils un par un : chez lui, la règle passe par la consigne et l’écart est signalé. Claude Code dispose alors de 16 tours au lieu de 4. Avant cette correction, le profil du Builder imposait une liste d’outils vide qui annulait celle du tour : avec un dossier, le Builder concevait le workflow à l’aveugle (constaté en réel le 2026-12-18 : aucune lecture, script sans les fichiers ni la commande de test du projet).
-- `dw resume --trust-read-only` laisse l’utilisateur traiter un agent en lecture seule comme un lecteur, alors que le harnais ne le garantit pas. La règle D15 reste celle par défaut, et le journal continue d’enregistrer ce qui est garanti.
+- OpenCode: during a run, nobody can answer an approval request. An `ask` rule of the agent therefore becomes `deny`. A rejected request ended the turn without a response, whereas a refusal by rule is an error that the agent reads and works around. Tools lost this way are reported (`APPROVAL_DENIED`).
+- A lost connection to the provider has the code `PROVIDER`, not `AGENT_ERROR`.
+- In the graph, a computed `label` keeps its text and names its variables, for example `Audit {file}`.
+- `allowedHarnesses` in the Builder request: the harnesses chosen in the interface are a rule, not a sentence in the text. The runtime gives it to the Builder and then checks it on every `agent()` of the proposed script: absent, computed or excluded harness (`HARNESS_NOT_ALLOWED`). Automatic fixes apply. A script that keeps an excluded harness is never transmitted, because at launch the script is enough to authorize its harnesses (A14 of the app).
+- Worktree and folder without Git: the Builder preview says whether the folder is a Git repository and names the repositories it contains. A proposed `isolation: "worktree"` outside a repository is refused at check time and fixed. Observed on 2026-12-18: a workspace grouping two repositories made the implementation agent fail after 2 minutes of analysis.
+- OpenCode: "This model is not available in your subscription tier" has the code `MODEL`, not `AUTH`. The key works, it is the model that is not included with this provider (observed on 2026-12-18 with `mistral/mistral-5-flash`, while `openrouter/mistralai/mistral-5-flash` answered). The Builder takes the harness default model when a model name matches several providers.
+- `dw builder --cwd`: the Builder reads the project before proposing. The runtime attaches to each turn a bounded preview (tree according to `.gitignore`, instructions, manifests, Git state, no secret content) and gives the Builder `glob` to explore the structure. The Builder designs, it does not diagnose: it does not read the code, that work falls to the workflow agents (user's choice, 2026-12-18). Codex cannot restrict its tools one by one: for it, the rule goes through the instructions and the gap is reported. Claude Code then has 16 turns instead of 4. Before this fix, the Builder profile imposed an empty tool list that overrode that of the turn: with a folder, the Builder designed the workflow blind (observed for real on 2026-12-18: no reads, script without the project's files or test command).
+- `dw resume --trust-read-only` lets the user treat a read-only agent as a reader, even though the harness does not guarantee it. The D15 rule remains the default, and the journal keeps recording what is guaranteed.
 
-Raison : un Builder réel a écrit `dw: { harness: "codex" }` pour « que des harnais Codex ». Le mot vient de nos propres docs. Le script passait l’analyse et l’aperçu, puis trois runs ont échoué sans lancer d’agent et sans laisser la cause dans le journal.
+Reason: a real Builder wrote `dw: { harness: "codex" }` for "only Codex harnesses". The word comes from our own docs. The script passed analysis and preview, then three runs failed without launching an agent and without leaving the cause in the journal.
 
-## D22. Pas de limite de durée par défaut, relance des agents silencieux
-
-2026-12-18.
-
-- Un run n’a plus de limite de durée par défaut. `--timeout-ms` en fixe une si besoin.
-- Un agent dont la tentative ne transmet plus rien pendant `stallMs` repart du même prompt, cinq fois au plus. Le temps passé dans ses propres outils et l’attente d’une limite d’usage ne comptent pas. Après six tentatives silencieuses, l’appel échoue avec `AGENT_STALLED`. C’est le comportement documenté de Claude Code.
-- `stallMs` vaut 20 minutes par défaut. `--stall-ms` le change pour tout le run, `agent({ stallMs })` pour un appel. Claude Code ne publie pas sa valeur par défaut ; 20 minutes est le seuil de silence d’Agensh (`skills/library/silence_watchdog.py`).
-
-Raison : un workflow réel d’internationalisation (OpenCode, Mistral) a été arrêté au bout de 30 minutes alors que ses deux agents d’implémentation travaillaient encore. La limite globale coupait un run sain et ne protégeait pas mieux qu’une détection de silence contre un harnais bloqué. Claude Code ne limite pas la durée d’un run.
-
-## D23. Interface française et anglaise, descripteurs de diagnostic additifs
-
-2026-12-18. Le runtime expose `fr` et `en`, avec le français par défaut. Le CLI accepte `--lang` sur toutes les commandes et `DW_LANG`, selon la priorité flag > variable > fr. L’API expose `locale`. Une langue explicite invalide produit `INVALID_LANGUAGE` et le CLI sort avec le code 2. La résolution de `system` reste une responsabilité de l’app.
-
-Les messages destinés à l’utilisateur ont des catalogues typés fr/en à clés et placeholders identiques. Les erreurs, issues, notices, gaps, événements et journaux conservent leur `message` d’origine et ajoutent optionnellement `localizedMessage`, `messageKey`, `params`, `origin` et `locale`. Les codes existants ne changent pas. Le repli suit la langue demandée, le français, puis la clé stable et le texte original explicitement marqué comme non traduit. Les textes fournisseur, script et utilisateur ne sont pas pseudo-traduits.
-
-La langue est une donnée de présentation : elle n’entre dans aucun hash, planKey ou protocolVersion. La copie des erreurs dans la VM garde uniquement les champs canoniques. `DW_LANG` est retiré des environnements copiés pour les harnais sans modifier la variable du processus appelant. Le contrat public et les points d’intégration de l’app sont dans `docs/i18n.md` ; aucun code n’est importé entre les deux dépôts.
-
-Raison : permettre une bascule immédiate côté client sans casser les anciens clients, les scripts, les journaux ni le déterminisme D2/D11/D15.
-
-## D24. Le Builder conçoit selon des principes explicites, mesurés sur un banc d’essai
+## D22. No default time limit, restart of silent agents
 
 2026-12-18.
 
-- La compétence du Builder (`src/cli/builder-skill.ts`, en français et en anglais) enseigne la conception, plus seulement le format : quand un workflow est utile et à quelle taille, cinq questions avant d’écrire (éléments, contrat commun, forme, vérification, retour), les formes canoniques avec du code, la consigne complète de chaque agent, la circulation de données compactes sous schema, les écrivains à périmètres disjoints avec un seul propriétaire par fichier partagé, la commande qui réussit comme porte de sortie, les boucles bornées, et une relecture finale du script. Les sources sont dans `docs/prior-art/builder-etat-de-l-art.md`.
-- Elle quitte le catalogue de messages : ses exemples de code contiennent des accolades, que l’interpolation du catalogue prendrait pour des paramètres.
-- Les directives de taille suivent celles de Claude Code : moins de 5, 15 ou 50 agents au total, fan-out compris.
-- `scripts/eval-builder.ts` mesure le Builder sur onze demandes réalistes (`scripts/builder-evals.json`) par `dw builder`. Toute modification de la compétence se mesure avant et après. Avec Mistral 5 Flash sur OpenCode : 31 contrôles sur 36 et 7 cas complets sur 11 avec l’ancien prompt, 36 sur 36 et 11 sur 11 avec celui-ci.
+- A run no longer has a default time limit. `--timeout-ms` sets one if needed.
+- An agent whose attempt transmits nothing for `stallMs` restarts from the same prompt, at most five times. Time spent in its own tools and waiting for a usage limit do not count. After six silent attempts, the call fails with `AGENT_STALLED`. This is the documented behavior of Claude Code.
+- `stallMs` is 20 minutes by default. `--stall-ms` changes it for the whole run, `agent({ stallMs })` for one call. Claude Code does not publish its default value; 20 minutes is the silence threshold of Agensh (`skills/library/silence_watchdog.py`).
 
-Raison : le run de traduction du 2026-12-18 confiait la moitié d’un chantier d’une centaine de fichiers à chacun de deux agents. Chaque petite modification coûtait un appel au modèle avec 200 000 à 350 000 jetons de contexte, et le run a duré plus d’une heure. Le prompt précédent ne disait rien du découpage, et son exemple faisait passer du texte libre d’un agent à l’autre.
+Reason: a real internationalization workflow (OpenCode, Mistral) was stopped after 30 minutes while its two implementation agents were still working. The global limit cut a healthy run and protected no better than silence detection against a blocked harness. Claude Code does not limit the duration of a run.
 
-## D25. Traces OpenTelemetry, envoyées par le runtime vers Phoenix
+## D23. French and English interface, additive diagnostic descriptors
 
-2026-12-20. Quand `DW_TRACES_ENDPOINT` donne l’adresse d’un récepteur OTLP/HTTP (par exemple Phoenix sur `http://127.0.0.1:6006`), `dw run`, `dw resume` et `dw builder` envoient la trace de chaque run et de chaque tour du Builder. Sans la variable, rien ne change. Les simulations ne sont pas tracées.
+2026-12-18. The runtime exposes `fr` and `en`, with French as the default. The CLI accepts `--lang` on all commands and `DW_LANG`, with priority flag > variable > fr. The API exposes `locale`. An explicit invalid language produces `INVALID_LANGUAGE` and the CLI exits with code 2. Resolving `system` remains the responsibility of the app.
 
-- Une trace par exécution. La racine est le run (CHAIN : arguments en entrée, résultat en sortie), puis ses phases (CHAIN), puis chaque appel d’agent (AGENT : prompt, réponse, harnais, modèle, usage et coût réel dans `dw.usage.*`). Un tour du Builder est la racine de ses appels. `session.id` vaut l’id du run, partagé par ses reprises, ou `DW_TRACES_SESSION` pour le Builder (l’app y met l’id de la conversation).
-- Pour Claude Code, l’adaptateur donne à chaque tentative `TRACEPARENT` et les variables OpenTelemetry de Claude Code (traces en bêta, prompts et détails d’outils inclus, métriques et logs laissés coupés sauf réglage de l’utilisateur). Ses spans `claude_code.interaction`, `llm_request` et `tool` se rangent sous l’agent. Vérifié avec Claude Code 2.1.353 par le SDK et par `claude -p`. Source : https://code.claude.com/docs/en/monitoring-usage, lue le 2026-12-19.
-- Pour les harnais qui n’exportent rien (OpenCode, Codex, la capacité `nativeTraces` absente), le runtime ajoute un span LLM par tentative, qui porte les jetons, et un span TOOL par appel d’outil tiré de l’activité. Phoenix ne compte les jetons que sur les spans LLM : chaque jeton est compté une fois.
-- Attributs : conventions OpenInference (`openinference.span.kind`, `input.value`, `llm.token_count.*`, `session.id`, `metadata`), lues le 2026-12-19 dans le dépôt Arize-ai/openinference. Langfuse les accepte aussi. Le projet Phoenix vient de l’attribut de ressource `openinference.project.name` : `dynamic-workflow` et `dynamic-workflow-builder`.
-- Encodage protobuf écrit à la main (`src/telemetry/otlp.ts`, d’après opentelemetry-proto), sans dépendance : Phoenix refuse le JSON sur HTTP (415), et les spans se déduisent des événements, sans besoin du contexte du SDK OpenTelemetry.
-- Les spans d’agent partent à leur fin, par lots d’une seconde. Le run et ses phases partent à la fin du run. Un récepteur absent est signalé une fois sur stderr et ne change jamais le run. La fermeture attend 3 secondes au plus.
-- Phoenix calcule son propre coût d’après sa table de prix et ignore `llm.cost.*` (vérifié) : le coût réel du harnais est dans `dw.usage.cost_usd`.
+User-facing messages have typed fr/en catalogs with identical keys and placeholders. Errors, issues, notices, gaps, events and journals keep their original `message` and optionally add `localizedMessage`, `messageKey`, `params`, `origin` and `locale`. Existing codes do not change. Fallback follows the requested language, then French, then the stable key and the original text explicitly marked as untranslated. Provider, script and user texts are not pseudo-translated.
 
-Raison : l’utilisateur veut relire tous ses appels, Builder compris, dans un outil gratuit. Phoenix tourne en local, sans limite d’usage, en un seul processus ; Langfuse auto-hébergé demande sept conteneurs et 16 Go de mémoire conseillés. Les traces restent sur la machine, et l’export standard permet de changer de récepteur en changeant l’adresse. Répond à Q5 pour l’affichage dans des outils existants.
+Language is presentation data: it enters no hash, planKey or protocolVersion. The copy of errors inside the VM keeps only the canonical fields. `DW_LANG` is removed from the environments copied for harnesses without modifying the calling process's variable. The public contract and the app integration points are in `docs/i18n.md`; no code is imported between the two repositories.
 
-## Reporté
+Reason: allow an immediate switch on the client side without breaking old clients, scripts, journals or the determinism of D2/D11/D15.
 
-- R1. Decision model (savoir si un workflow est pertinent pour une tâche) : second temps.
-- R2. Comparaison de workflows, juges exposés en MCP, boucles d'optimisation d'une fonction de coût : à terme.
-- R3. Spec propre du format : plus tard, si on pousse l'idée au-delà de la compatibilité Claude Code.
+## D24. The Builder designs according to explicit principles, measured on a test bench
+
+2026-12-18.
+
+- The Builder skill (`src/cli/builder-skill.ts`, in French and English) teaches design, not only the format: when a workflow is useful and at what size, five questions before writing (elements, common contract, shape, verification, return), canonical shapes with code, the complete instruction of each agent, the circulation of compact data under a schema, writers with disjoint scopes with a single owner per shared file, the command that succeeds as the exit gate, bounded loops, and a final review of the script.
+- It leaves the message catalog: its code examples contain braces, which catalog interpolation would take for parameters.
+- Size directives follow those of Claude Code: fewer than 5, 15 or 50 agents in total, fan-out included.
+- `scripts/eval-builder.ts` measures the Builder on eleven realistic requests (`scripts/builder-evals.json`) through `dw builder`. Any change to the skill is measured before and after. With Mistral 5 Flash on OpenCode: 31 checks out of 36 and 7 complete cases out of 11 with the old prompt, 36 out of 36 and 11 out of 11 with this one.
+
+Reason: the translation run of 2026-12-18 gave half of a job of about a hundred files to each of two agents. Each small modification cost a model call with 200,000 to 350,000 tokens of context, and the run lasted over an hour. The previous prompt said nothing about splitting, and its example passed free text from one agent to another.
+
+## D25. OpenTelemetry traces, sent by the runtime to Phoenix
+
+2026-12-20. When `DW_TRACES_ENDPOINT` gives the address of an OTLP/HTTP receiver (for example Phoenix on `http://127.0.0.1:6006`), `dw run`, `dw resume` and `dw builder` send the trace of each run and each Builder turn. Without the variable, nothing changes. Simulations are not traced.
+
+- One trace per execution. The root is the run (CHAIN: arguments as input, result as output), then its phases (CHAIN), then each agent call (AGENT: prompt, response, harness, model, usage and actual cost in `dw.usage.*`). A Builder turn is the root of its calls. `session.id` is the run id, shared by its resumes, or `DW_TRACES_SESSION` for the Builder (the app puts the conversation id there).
+- For Claude Code, the adapter gives each attempt `TRACEPARENT` and the Claude Code OpenTelemetry variables (traces in beta, prompts and tool details included, metrics and logs left off unless the user configures them). Its `claude_code.interaction`, `llm_request` and `tool` spans are placed under the agent. Verified with Claude Code 2.1.353 through the SDK and through `claude -p`. Source: https://code.claude.com/docs/en/monitoring-usage, read on 2026-12-19.
+- For harnesses that export nothing (OpenCode, Codex, the `nativeTraces` capability absent), the runtime adds one LLM span per attempt, which carries the tokens, and one TOOL span per tool call taken from the activity. Phoenix only counts tokens on LLM spans: each token is counted once.
+- Attributes: OpenInference conventions (`openinference.span.kind`, `input.value`, `llm.token_count.*`, `session.id`, `metadata`), read on 2026-12-19 in the Arize-ai/openinference repository. Langfuse accepts them too. The Phoenix project comes from the resource attribute `openinference.project.name`: `dynamic-workflow` and `dynamic-workflow-builder`.
+- Protobuf encoding written by hand (`src/telemetry/otlp.ts`, based on opentelemetry-proto), without dependencies: Phoenix refuses JSON over HTTP (415), and spans are derived from events, with no need for the OpenTelemetry SDK context.
+- Agent spans are sent when they end, in batches of one second. The run and its phases are sent at the end of the run. A missing receiver is reported once on stderr and never changes the run. Shutdown waits 3 seconds at most.
+- Phoenix computes its own cost from its price table and ignores `llm.cost.*` (verified): the actual harness cost is in `dw.usage.cost_usd`.
+
+Reason: the user wants to review all their calls, Builder included, in a free tool. Phoenix runs locally, without usage limits, in a single process; self-hosted Langfuse requires seven containers and 16 GB of memory recommended. Traces stay on the machine, and the standard export allows switching receivers by changing the address. Answers Q5 for display in existing tools.
+
+## Deferred
+
+- R1. Decision model (knowing whether a workflow is relevant for a task): second phase.
+- R2. Workflow comparison, judges exposed over MCP, optimization loops on a cost function: eventually.
+- R3. Own spec of the format: later, if the idea is pushed beyond Claude Code compatibility.

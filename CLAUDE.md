@@ -1,41 +1,38 @@
 # workflow-runtime
 
-Runtime de dynamic workflows, compatible avec le format de Claude Code, qui orchestre plusieurs harnais. Contexte complet : `docs/vision.md`.
+Dynamic workflow runtime, compatible with the Claude Code format, that orchestrates several harnesses. Full context: `docs/vision.md`.
 
-## Statut
+## Status
 
-Noyau, journal D15 et adaptateurs Claude Code, Codex et OpenCode en place (D16 à D19). TypeScript (D13), Node et CLI `dw`. Avant d'écrire du code, de créer un projet (package.json, tsconfig) ou d'ajouter une dépendance, vérifier que la question correspondante est tranchée dans `docs/decisions.md`. Sinon, la poser à l'utilisateur.
+Core, D15 journal and Claude Code, Codex and OpenCode adapters in place (D16 to D19). TypeScript (D13), Node and the `dw` CLI. Before writing code, creating a project (package.json, tsconfig) or adding a dependency, check that the corresponding question is settled in `docs/decisions.md`. If not, ask the user.
 
-## Où est quoi
+## Where things are
 
-- `docs/decisions.md` : décisions prises. Elles font foi.
-- `docs/open-questions.md` : tout ce qui n'est pas décidé, y compris les propositions déjà discutées. Une proposition n'est pas une décision.
-- `docs/claude-code-compat.md` : comportement de référence du format Claude Code.
-- `docs/harnesses.md` : Claude Code, Codex, OpenCode.
-- `docs/prior-art/` : analyses des projets existants (dont `@fish59fish/dynamic-workflows`).
-- `docs/idees-a-reprendre.md` : idées à reprendre ; la consulter avant de construire une partie du runtime.
-- `research/` : expériences qui ont servi à trancher une question (par exemple Q3). Pas du code du runtime.
+- `docs/decisions.md`: decisions made. They are authoritative.
+- `docs/open-questions.md`: everything not decided, including proposals already discussed. A proposal is not a decision.
+- `docs/claude-code-compat.md`: reference behavior of the Claude Code format.
+- `docs/harnesses.md`: Claude Code, Codex, OpenCode.
 
-Quand une question est tranchée avec l'utilisateur : la retirer de `open-questions.md` et l'ajouter à `decisions.md` avec la date et la raison.
+When a question is settled with the user: remove it from `open-questions.md` and add it to `decisions.md` with the date and the reason.
 
-## Règles du projet
+## Project rules
 
-1. Le runtime est le nôtre. Il ne pilote pas le runtime de Claude Code : il exécute lui-même les scripts et lance les harnais.
-2. Compatibilité Claude Code : un script de workflow Claude Code valide tourne sans modification. Nos extensions sont additives (nouvelles options, nouveaux champs) et ne changent jamais le sens d'une option existante.
-3. Harnais de la V1 : Claude Code, Codex, OpenCode, rien d'autre. Le code propre à un harnais reste dans son adaptateur.
-4. L'utilisateur configure les harnais autorisés et, pour chacun, les modèles autorisés. Un run ne peut pas utiliser un harnais ou un modèle non autorisé.
-5. Permissions : une couche abstraite unique, traduite vers chaque harnais. Ce qu'un harnais ne sait pas appliquer est signalé explicitement, jamais ignoré en silence.
-6. Déterminisme : dans un script, `Date.now()`, `Math.random()` et `new Date()` sans argument lèvent une erreur. Le temps et l'aléa passent par `args`. Un run relancé refait exactement les mêmes appels.
-7. Le script JS est la source de vérité d'un workflow. Une modification faite depuis une UI se traduit en modification du script.
-8. Le runtime ne dépend d'aucune UI. Ce dont un client a besoin passe par l'interface publique (CLI, API locale, flux d'événements), utilisable par n'importe quel client.
-9. Le decision model (faut-il un workflow pour cette tâche ?) est pour plus tard : ne pas le construire maintenant.
+1. The runtime is ours. It does not drive the Claude Code runtime: it runs the scripts and launches the harnesses itself.
+2. Claude Code compatibility: a valid Claude Code workflow script runs without modification. Our extensions are additive (new options, new fields) and never change the meaning of an existing option.
+3. V1 harnesses: Claude Code, Codex, OpenCode, nothing else. Harness-specific code stays in its adapter.
+4. The user configures the allowed harnesses and, for each, the allowed models. A run cannot use a harness or model that is not allowed.
+5. Permissions: a single abstract layer, translated to each harness. What a harness cannot enforce is reported explicitly, never silently ignored.
+6. Determinism: in a script, `Date.now()`, `Math.random()` and `new Date()` without an argument throw an error. Time and randomness go through `args`. A rerun run makes exactly the same calls.
+7. The JS script is the source of truth of a workflow. A change made from a UI translates into a change to the script.
+8. The runtime depends on no UI. What a client needs goes through the public interface (CLI, local API, event stream), usable by any client.
+9. The decision model (is a workflow needed for this task?) is for later: do not build it now.
 
-## Faits externes
+## External facts
 
-Claude Code, Codex et OpenCode changent vite. Toute affirmation sur leur comportement, leurs options ou leurs versions cite sa source et sa date de vérification. Ne pas deviner une API : la lire.
+Claude Code, Codex and OpenCode change fast. Any claim about their behavior, options or versions cites its source and verification date. Do not guess an API: read it.
 
-`../workflow-skill/` contient du matériel de référence. `workflow-author/references/internals.md` y est issu du reverse engineering du binaire Claude Code : s'en servir pour comprendre le comportement, ne jamais en recopier le code.
+`../workflow-skill/` contains reference material. `workflow-author/references/internals.md` there comes from reverse engineering the Claude Code binary: use it to understand behavior, never copy its code.
 
-## Langue
+## Language
 
-Docs et échanges en français, identifiants de code en anglais.
+Docs and discussion in English, code identifiers in English.

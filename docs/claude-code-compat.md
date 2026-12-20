@@ -1,117 +1,117 @@
-# Format Claude Code de référence
+# Claude Code reference format
 
-Ce que le runtime doit reproduire pour qu'un script de workflow Claude Code tourne sans modification (D2).
+What the runtime must reproduce so that a Claude Code workflow script runs without modification (D2).
 
-Sources, relues le 2026-12-15 :
+Sources, reread on 2026-12-15:
 
-- Doc officielle https://code.claude.com/docs/en/workflows, copie du 2026-07-18 : `../workflow-skill/dynamic-workflows/vendor/anthropic-dynamic-workflows.md`
-- Description du Workflow tool injectée dans Claude Code : `../workflow-skill/workflow-author/references/workflow-tool-spec.md`, et la version présente dans une session Claude Code du 2026-12-15
-- Internals issus du reverse engineering de Claude Code 2.1.187 : `../workflow-skill/workflow-author/references/internals.md` (les noms de symboles changent à chaque version ; seule la sémantique compte)
+- Official doc https://code.claude.com/docs/en/workflows, copy of 2026-07-18: `../workflow-skill/dynamic-workflows/vendor/anthropic-dynamic-workflows.md`
+- Description of the Workflow tool injected into Claude Code: `../workflow-skill/workflow-author/references/workflow-tool-spec.md`, and the version present in a Claude Code session of 2026-12-15
+- Internals from the reverse engineering of Claude Code 2.1.187: `../workflow-skill/workflow-author/references/internals.md` (symbol names change with every version; only the semantics matter)
 
-Le format évolue d'une version à l'autre. Avant d'implémenter un point, le revérifier sur la doc en ligne.
+The format evolves from one version to the next. Before implementing a point, recheck it against the online doc.
 
-## Structure d'un script
+## Script structure
 
-- JavaScript pur, pas de TypeScript. `await` au niveau racine.
-- Commence par `export const meta = {...}`, un littéral pur : pas de variable, d'appel, de spread ni d'interpolation.
-  - requis : `name`, `description`
-  - optionnels : `whenToUse`, `phases: [{ title, detail, model }]`. Le `model` d'une phase est de l'affichage ; il ne choisit pas le modèle.
-- Le corps n'a accès ni au filesystem, ni au shell, ni au réseau, ni à `require`, `process` ou `import()`. Un script qui contient `import()` échoue avant de démarrer.
-- `console.log` est redirigé vers `log()`.
-- Les agents font le travail (lecture, écriture, commandes) ; le script ne fait que coordonner.
+- Pure JavaScript, no TypeScript. Top-level `await`.
+- Starts with `export const meta = {...}`, a pure literal: no variable, call, spread or interpolation.
+  - required: `name`, `description`
+  - optional: `whenToUse`, `phases: [{ title, detail, model }]`. A phase's `model` is display only; it does not choose the model.
+- The body has no access to the filesystem, the shell, the network, nor to `require`, `process` or `import()`. A script that contains `import()` fails before starting.
+- `console.log` is redirected to `log()`.
+- Agents do the work (reading, writing, commands); the script only coordinates.
 
 ## API
 
 ### agent(prompt, opts?)
 
-Options : `label`, `phase`, `schema`, `model`, `effort`, `isolation`, `agentType`.
+Options: `label`, `phase`, `schema`, `model`, `effort`, `isolation`, `agentType`.
 
-- Sans `schema` : renvoie le texte final de l'agent.
-- Avec `schema` (JSON Schema, racine `type: 'object'`, `required` inclus dans `properties`) : l'agent doit appeler un outil `StructuredOutput`. La validation se fait à l'appel de l'outil et l'agent réessaie (5 échecs au plus). Renvoie l'objet validé. Pas de sortie structurée au final : exception, pas `null`. Schema invalide : exception.
-- Renvoie `null` dans deux cas : l'utilisateur saute l'agent, ou erreur d'API terminale après les retries.
-- `model` : alias `sonnet`, `opus`, `haiku`, `fable`. Sans `model` : modèle de la session. Aucun routage automatique.
-- `effort` : `low`, `medium`, `high`, `xhigh`, `max`.
-- `isolation` : `'worktree'` seulement. Worktree git neuf, supprimé s'il est resté inchangé ; création sérialisée.
-- `agentType` : type de subagent personnalisé.
-- `stallMs` règle le délai avant de redémarrer un agent silencieux (documentation officielle vérifiée le 2026-12-16). Le noyau reproduit ce comportement : même prompt, cinq relances au plus, outils et attente d’une limite d’usage exclus du délai (documentation vérifiée le 2026-12-18). La documentation ne donne pas de valeur par défaut ; la nôtre est de 20 minutes. [Redémarrage des agents silencieux](https://code.claude.com/docs/en/workflows#when-an-agent-stalls-and-restarts)
+- Without `schema`: returns the agent's final text.
+- With `schema` (JSON Schema, root `type: 'object'`, `required` included in `properties`): the agent must call a `StructuredOutput` tool. Validation happens at the tool call and the agent retries (5 failures at most). Returns the validated object. No structured output at the end: exception, not `null`. Invalid schema: exception.
+- Returns `null` in two cases: the user skips the agent, or a terminal API error after retries.
+- `model`: aliases `sonnet`, `opus`, `haiku`, `fable`. Without `model`: the session's model. No automatic routing.
+- `effort`: `low`, `medium`, `high`, `xhigh`, `max`.
+- `isolation`: `'worktree'` only. Fresh git worktree, deleted if it stayed unchanged; creation is serialized.
+- `agentType`: custom subagent type.
+- `stallMs` sets the delay before restarting a silent agent (official documentation verified on 2026-12-16). The core reproduces this behavior: same prompt, at most five restarts, tools and usage-limit waiting excluded from the delay (documentation verified on 2026-12-18). The documentation gives no default value; ours is 20 minutes. [Restarting silent agents](https://code.claude.com/docs/en/workflows#when-an-agent-stalls-and-restarts)
 
 ### pipeline(items, ...stages)
 
-- Chaque item traverse toutes les étapes indépendamment, sans barrière entre les étapes.
-- Signature d'une étape : `(prevResult, originalItem, index)`. Pour la première étape, `prevResult` est l'item.
-- Une étape qui lève : l'item devient `null`, avec une ligne de log `pipeline[i] failed`. Une étape qui renvoie `null` : l'item s'arrête en silence.
-- Renvoie toujours un tableau de même taille et dans le même ordre.
+- Each item goes through all stages independently, with no barrier between stages.
+- Stage signature: `(prevResult, originalItem, index)`. For the first stage, `prevResult` is the item.
+- A stage that throws: the item becomes `null`, with a `pipeline[i] failed` log line. A stage that returns `null`: the item stops silently.
+- Always returns an array of the same size and in the same order.
 
 ### parallel(thunks)
 
-- Barrière : attend toutes les fonctions. Prend des fonctions, pas des promesses.
-- Un échec devient `null` à sa position ; l'appel ne rejette jamais pour un seul élément.
+- Barrier: waits for all functions. Takes functions, not promises.
+- A failure becomes `null` at its position; the call never rejects because of a single element.
 
-### Autres
+### Other
 
 - `phase(title)`, `log(message)`.
-- `args` : la valeur passée au lancement, telle quelle (objet structuré, pas une chaîne JSON). `undefined` si absente.
-- `budget` : `{ total, spent(), remaining() }`, voir plus bas.
-- `workflow(nameOrRef, args?)` : lance un autre workflow comme sous-étape. Un seul niveau d'imbrication. Partage les plafonds, le compteur d'agents et le budget du parent.
+- `args`: the value passed at launch, as is (structured object, not a JSON string). `undefined` if absent.
+- `budget`: `{ total, spent(), remaining() }`, see below.
+- `workflow(nameOrRef, args?)`: runs another workflow as a sub-step. Only one level of nesting. Shares the parent's caps, agent counter and budget.
 
-## Limites
+## Limits
 
-- Concurrence locale : jusqu'à 16 agents, moins sur une machine avec peu de cœurs (internals : `clamp(cpus - 2, 2, 16)`). La description du Workflow tool d'une session du 2026-12-15 annonce 8. Un skill tiers cite une variable `CLAUDE_CODE_WORKFLOW_MAX_CONCURRENT_AGENTS` (1 à 256, v2.1.269+) : non vérifié.
-- 1 000 agents par run.
-- 4 096 items par appel à `parallel()` ou `pipeline()`. Au-delà : erreur, pas de troncature.
-- Pas d'input utilisateur en cours de run : seules les demandes de permission des agents peuvent le mettre en pause. Pour une validation entre deux étapes, deux workflows séparés.
+- Local concurrency: up to 16 agents, fewer on a machine with few cores (internals: `clamp(cpus - 2, 2, 16)`). The Workflow tool description of a 2026-12-15 session announces 8. A third-party skill cites a variable `CLAUDE_CODE_WORKFLOW_MAX_CONCURRENT_AGENTS` (1 to 256, v2.1.269+): not verified.
+- 1,000 agents per run.
+- 4,096 items per call to `parallel()` or `pipeline()`. Beyond that: error, no truncation.
+- No user input during a run: only agents' permission requests can pause it. For a validation between two stages, use two separate workflows.
 
-## Déterminisme
+## Determinism
 
-- `Date.now()`, `Math.random()`, `Date()` et `new Date()` sans argument lèvent une erreur. `new Date(ms)`, `new Date(str)`, `Date.parse` et `Date.UTC` fonctionnent.
-- Le temps et l'aléa passent par `args`. On horodate les résultats après le run.
-- Claude Code fait aussi une vérification statique avant le lancement, pour les scripts passés en ligne.
+- `Date.now()`, `Math.random()`, `Date()` and `new Date()` with no argument throw an error. `new Date(ms)`, `new Date(str)`, `Date.parse` and `Date.UTC` work.
+- Time and randomness go through `args`. Results are timestamped after the run.
+- Claude Code also performs a static check before launch, for inline scripts.
 
-## Reprise
+## Resume
 
-- Journal append-only : une ligne `started`, puis une ligne `result` par agent lancé.
-- Clé de cache chaînée : `"v2:" + sha256(clé précédente, prompt, options)`, avec les options `schema`, `model`, `effort`, `isolation`, `agentType`. `label` et `phase` n'entrent pas dans la clé.
-- La "clé précédente" est celle de l'appel précédent **dans la même lignée** (par exemple l'étape 1 du même item dans un pipeline), pas celle de l'appel lancé juste avant. Mesuré sur Claude Code 2.1.347 le 2026-12-15 (`research/q3-journal/`). `internals.md` (2.1.187) décrivait un chaînage dans l'ordre global de lancement : le comportement a changé entre ces versions.
-- Conséquence mesurée : la reprise à l'identique d'un pipeline à plusieurs étapes vient entièrement du cache, quel que soit l'ordre dans lequel les agents ont fini.
-- Invalidation, d'après la description du tool : le premier appel qui a échoué ou ne correspond plus ("edited, added, removed, or in a different call order"), et tous ceux qui suivent, tournent en vrai. Non mesuré. Un appel refusé pour limite d'usage est relancé sans interrompre la réutilisation des suivants.
-- Un agent en cours au moment de l'arrêt n'est pas sauvegardé.
-- Claude Code limite la reprise à la session en cours.
+- Append-only journal: one `started` line, then one `result` line per launched agent.
+- Chained cache key: `"v2:" + sha256(previous key, prompt, options)`, with the options `schema`, `model`, `effort`, `isolation`, `agentType`. `label` and `phase` are not part of the key.
+- The "previous key" is that of the previous call **in the same lineage** (for example stage 1 of the same item in a pipeline), not that of the call launched just before. Measured on Claude Code 2.1.347 on 2026-12-15 (journal-chaining experiment, Q3). `internals.md` (2.1.187) described chaining in global launch order: the behavior changed between these versions.
+- Measured consequence: an identical resume of a multi-stage pipeline comes entirely from the cache, regardless of the order in which the agents finished.
+- Invalidation, according to the tool description: the first call that failed or no longer matches ("edited, added, removed, or in a different call order"), and all those that follow, run for real. Not measured. A call refused because of a usage limit is rerun without interrupting the reuse of the following ones.
+- An agent running at the time of the stop is not saved.
+- Claude Code limits resume to the current session.
 
 ## Budget
 
-- `budget.total` vient d'une directive de l'utilisateur ("+500k") ; `null` si absente.
-- `spent()` compte uniquement les tokens de sortie, sur un pool partagé par la conversation principale et tous les workflows du tour.
-- Plafond dur, vérifié au lancement de chaque agent. Un agent déjà lancé va au bout : le total peut être dépassé.
-- Au dépassement : `null` dans `parallel()` et `pipeline()` (avec une ligne de log), exception sur un `agent()` isolé.
-- L'avertissement "Large workflow" (plus de 25 agents ou plus de 1,5 M tokens projetés) est purement indicatif : il ne met pas le run en pause.
+- `budget.total` comes from a user directive ("+500k"); `null` if absent.
+- `spent()` only counts output tokens, on a pool shared by the main conversation and all workflows of the turn.
+- Hard cap, checked when each agent is launched. An agent already launched runs to completion: the total can be exceeded.
+- On overrun: `null` in `parallel()` and `pipeline()` (with a log line), exception on a standalone `agent()`.
+- The "Large workflow" warning (more than 25 agents or more than 1.5 M projected tokens) is purely informational: it does not pause the run.
 
-## Directive de taille
+## Size directive
 
-Doc officielle :
+Official doc:
 
-| Valeur | Consigne envoyée à Claude |
+| Value | Instruction sent to Claude |
 | --- | --- |
-| `unrestricted` | aucune (défaut) |
-| `small` | moins de 5 agents |
-| `medium` | moins de 15 agents |
-| `large` | moins de 50 agents |
+| `unrestricted` | none (default) |
+| `small` | fewer than 5 agents |
+| `medium` | fewer than 15 agents |
+| `large` | fewer than 50 agents |
 
-C'est un conseil au modèle qui écrit le script, pas un plafond appliqué. Le plafond de 1 000 agents s'applique toujours.
+This is advice to the model that writes the script, not an enforced cap. The 1,000-agent cap still applies.
 
 ## Permissions
 
-- Les agents d'un workflow tournent en mode `acceptEdits` et héritent de la liste d'outils autorisés, quel que soit le mode de la session.
-- En mode non interactif (`claude -p`, Agent SDK) : pas de demande d'approbation au lancement ; les règles de permission s'appliquent sans confirmation.
+- Workflow agents run in `acceptEdits` mode and inherit the allowed tool list, regardless of the session's mode.
+- In non-interactive mode (`claude -p`, Agent SDK): no approval request at launch; permission rules apply without confirmation.
 
-## Sauvegarde et fichiers
+## Saving and files
 
-- `.claude/workflows/` (projet, versionné) et `~/.claude/workflows/` (personnel). Lancement par `/<name>`. En cas de conflit de nom, le projet l'emporte.
-- Plugins : dossier `workflows/` à la racine du plugin, ou champ `workflows` du manifeste.
-- Un run écrit sous `~/.claude/projects/<projet>/<session>/` : un résumé `workflows/<runId>.json`, et dans `subagents/workflows/<runId>/` le journal `journal.jsonl` et un transcript par agent.
+- `.claude/workflows/` (project, versioned) and `~/.claude/workflows/` (personal). Launched with `/<name>`. On a name conflict, the project wins.
+- Plugins: `workflows/` folder at the plugin root, or `workflows` field of the manifest.
+- A run writes under `~/.claude/projects/<project>/<session>/`: a summary `workflows/<runId>.json`, and in `subagents/workflows/<runId>/` the `journal.jsonl` journal and one transcript per agent.
 
-## Écarts avec les notes de départ
+## Differences from the initial notes
 
-- Concurrence : pas une constante de 16 ; elle dépend des cœurs, et la description récente du tool annonce 8.
-- Seuil `medium` : 15 dans la doc, 10 dans les notes (`open-questions.md`, Q10).
-- Budget : Claude Code a bien un plafond dur, mais en tokens de sortie, à l'échelle du tour, sans granularité par workflow, phase ou agent.
-- Cache de prompt des agents de workflow (TTL de 5 minutes par défaut, réglage `subagentPromptCacheTtl` pour 1 heure) et lancement échelonné du premier agent pour amorcer le cache : affirmés pendant le cadrage, absents des sources locales. Non vérifiés.
+- Concurrency: not a constant of 16; it depends on cores, and the recent tool description announces 8.
+- `medium` threshold: 15 in the doc, 10 in the notes (`open-questions.md`, Q10).
+- Budget: Claude Code does have a hard cap, but in output tokens, at turn scale, with no granularity per workflow, phase or agent.
+- Workflow agent prompt cache (5-minute TTL by default, `subagentPromptCacheTtl` setting for 1 hour) and staggered launch of the first agent to prime the cache: asserted during scoping, absent from local sources. Not verified.

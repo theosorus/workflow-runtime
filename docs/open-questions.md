@@ -1,124 +1,124 @@
-# Questions ouvertes
+# Open questions
 
-Rien ici n'est décidé. Les "propositions" viennent des discussions de cadrage ; elles servent de point de départ, pas de règle. Une question tranchée part dans `decisions.md`.
+Nothing here is decided. The "proposals" come from scoping discussions; they are a starting point, not a rule. A settled question moves to `decisions.md`.
 
-## À trancher avant d'écrire du code
+## To settle before writing code
 
-### Q1. Plateforme et distribution du runtime
+### Q1. Runtime platform and distribution
 
-Tranchée : D16.
+Settled: D16.
 
-### Q2. Partir de l'existant ou non
+### Q2. Start from existing work or not
 
-Tranchée : D14.
+Settled: D14.
 
-### Q3. Format du journal et clé de cache
+### Q3. Journal format and cache key
 
-Principe tranché : D15. Reste ouvert : le format exact du fichier de journal, la mesure de la règle d'invalidation du Claude Code actuel, et son comportement avec de la concurrence écrite à la main (voir `research/q3-journal/README.md`, "Limites").
+Principle settled: D15. Still open: the exact format of the journal file, measuring the invalidation rule of the current Claude Code, and its behavior with hand-written concurrency.
 
-### Q4. Contrat avec les harnais (Executor)
+### Q4. Contract with the harnesses (Executor)
 
-Proposition :
+Proposal:
 
-- entrée : prompt, modèle, outils autorisés, répertoire de travail ou worktree, schema, skills, serveurs MCP, budget ;
-- sortie : flux d'événements normalisé, résultat final, usage, statut ;
-- une déclaration de capacités : sortie structurée, MCP, skills, granularité des permissions, usage en streaming ou non.
+- input: prompt, model, allowed tools, working directory or worktree, schema, skills, MCP servers, budget;
+- output: normalized event stream, final result, usage, status;
+- a capabilities declaration: structured output, MCP, skills, permission granularity, usage streaming or not.
 
-Le runtime vérifie les capacités avant de lancer le run : un script qui demande des skills sur un harnais qui ne les gère pas échoue au chargement, pas au 40e agent. Quand un harnais ne gère pas le schema nativement, le runtime valide et relance. Écrire deux adaptateurs (par exemple Claude Code et Codex) avant de figer l'interface, pour voir ce qui fuit.
+The runtime checks capabilities before launching the run: a script that asks for skills on a harness that does not handle them fails at load time, not at the 40th agent. When a harness does not handle the schema natively, the runtime validates and retries. Write two adapters (for example Claude Code and Codex) before freezing the interface, to see what leaks.
 
-### Q5. Protocole d'événements
+### Q5. Event protocol
 
-Consommé par l'app, par le budget, et plus tard par la comparaison et les juges. L'affichage dans des outils existants est tranché par D25 : le runtime envoie en plus des traces OpenTelemetry (conventions OpenInference). Reste ouvert : faut-il aligner le flux NDJSON lui-même sur ces conventions.
+Consumed by the app, by the budget, and later by comparison and judges. Display in existing tools is settled by D25: the runtime additionally sends OpenTelemetry traces (OpenInference conventions). Still open: should the NDJSON stream itself be aligned with these conventions.
 
-### Q6. Sandbox des scripts
+### Q6. Script sandbox
 
-Tranchée : D17.
+Settled: D17.
 
-## Format et compatibilité
+## Format and compatibility
 
-### Q7. Extensions du format
+### Q7. Format extensions
 
-Tranchée provisoirement : D19 (clé `dw`). `meta.spec` pour versionner le format reste à décider.
+Provisionally settled: D19 (`dw` key). `meta.spec` to version the format remains to be decided.
 
-### Q8. Version de référence de Claude Code et suite de conformité
+### Q8. Claude Code reference version and conformance suite
 
-Le format bouge d'une version à l'autre (mot-clé de déclenchement, chemins, limites, sémantique de reprise). Proposition : figer une version de référence et écrire tôt une suite de conformité : replay, `null` dans `pipeline()` et `parallel()`, retries du schema, `Date.now()` qui lève, plafond de 4 096 items, plafond de 1 000 agents. C'est aussi cette suite qui rendrait une future spec réelle.
+The format moves from one version to the next (trigger keyword, paths, limits, resume semantics). Proposal: freeze a reference version and write a conformance suite early: replay, `null` in `pipeline()` and `parallel()`, schema retries, `Date.now()` throwing, the 4,096-item cap, the 1,000-agent cap. This suite is also what would make a future spec real.
 
-### Q9. Limites de Claude Code : reproduire ou lever ?
+### Q9. Claude Code limits: reproduce or lift?
 
-- Reprise limitée à la session : on peut persister les runs sur disque.
-- Pas d'input utilisateur en cours de run : ajouter des points de validation humaine ?
-- Concurrence : configurable, avec quelle valeur par défaut ?
-- 1 000 agents par run, 4 096 items par appel.
+- Resume limited to the session: runs can be persisted on disk.
+- No user input during a run: add human validation points?
+- Concurrency: configurable, with what default?
+- 1,000 agents per run, 4,096 items per call.
 
-### Q10. Seuils des directives de taille
+### Q10. Size directive thresholds
 
-Les notes du projet disent `medium` = moins de 10 agents ; la doc Claude Code dit moins de 15. Lequel garder ? Et la directive reste-t-elle un conseil au builder (comme dans Claude Code) ou devient-elle aussi un plafond appliqué par le runtime ?
+The project notes say `medium` = fewer than 10 agents; the Claude Code docs say fewer than 15. Which one to keep? And does the directive remain advice to the builder (as in Claude Code) or does it also become a cap enforced by the runtime?
 
 ## Budget
 
-### Q11. Unité
+### Q11. Unit
 
-Tokens de sortie (comme Claude Code), tokens totaux, ou coût en dollars ? Les harnais ne remontent pas l'usage de la même façon.
+Output tokens (like Claude Code), total tokens, or cost in dollars? Harnesses do not report usage the same way.
 
-### Q12. Granularité et dépassement
+### Q12. Granularity and overrun
 
-Run seulement, ou run, phase et agent ? Au dépassement : refuser de lancer l'agent suivant (ce que fait Claude Code), ou tuer l'agent en cours (exige l'usage en streaming) ? Quelle marge de sécurité, sachant qu'un agent peut dépasser avant qu'on le voie ?
+Run only, or run, phase and agent? On overrun: refuse to launch the next agent (what Claude Code does), or kill the current agent (requires streaming usage)? What safety margin, given that an agent can overrun before it is seen?
 
-## Édition graphe et script (concerne aussi l'app)
+## Graph and script editing (also concerns the app)
 
-### Q13. Rendre le script éditable par une UI
+### Q13. Making the script editable by a UI
 
-Un script JS arbitraire ne se traduit pas en graphe statique (boucles qui dépendent d'un résultat, fan-out de taille inconnue, conditions). D10 impose que le script reste la source de vérité.
+An arbitrary JS script does not translate into a static graph (loops that depend on a result, fan-out of unknown size, conditions). D10 requires the script to remain the source of truth.
 
-Proposition : une forme canonique. Les agents sont déclarés en tête de script comme des specs littérales nommées (prompt, modèle, harnais, outils, schema, skills) ; le corps ne fait que l'orchestration.
+Proposal: a canonical form. Agents are declared at the top of the script as named literal specs (prompt, model, harness, tools, schema, skills); the body only does orchestration.
 
-- L'inspecteur ne modifie que ces littéraux : le round-trip AST reste simple (recast conserve le formatage).
-- Le graphe vient de l'analyse statique pour la structure connue, enrichie par la trace d'exécution en live (nombre réel d'agents, chemins pris).
-- La logique de contrôle s'édite dans le code, pas en glisser-déposer.
-- Le skill du builder impose la forme canonique.
-- Un linter signale qu'un script importé hors forme canonique est seulement visualisable.
+- The inspector only modifies these literals: the AST round-trip stays simple (recast preserves formatting).
+- The graph comes from static analysis for the known structure, enriched by the live execution trace (actual number of agents, paths taken).
+- Control logic is edited in code, not by drag and drop.
+- The builder skill enforces the canonical form.
+- A linter flags that an imported script outside the canonical form can only be visualized.
 
-### Q14. Où vivent l'analyse statique et le linter
+### Q14. Where static analysis and the linter live
 
-Proposition : dans le runtime, pour que tous les clients en profitent.
+Proposal: in the runtime, so that all clients benefit.
 
-### Q15. Relancer depuis un nœud
+### Q15. Rerun from a node
 
-D15 le rend possible : chaque appel du journal porte le chemin de son nœud. On modifie un agent, on relance ; ce qui n'en dépend pas vient du cache. Reste à définir ce que l'app montre avant la relance (quels nœuds seront relancés).
+D15 makes it possible: each journal call carries the path of its node. One edits an agent, reruns; what does not depend on it comes from the cache. Still to define: what the app shows before the rerun (which nodes will be rerun).
 
-## Harnais et configuration
+## Harnesses and configuration
 
-### Q16. Endpoints personnalisés et modèles locaux
+### Q16. Custom endpoints and local models
 
-Les profils de harnais acceptent des endpoints personnalisés. Reste à vérifier les cas réels avec différents fournisseurs et la portabilité vers les versions majeures suivantes. [Profils de harnais](harness-profiles.md)
+Harness profiles accept custom endpoints. Real cases with different providers and portability to the next major versions remain to be verified. [Harness profiles](harness-profiles.md)
 
-### Q17. Authentification
+### Q17. Authentication
 
-L’app locale accepte une clé stockée dans le Trousseau ou une connexion déjà configurée dans le harnais. Les modalités d’un produit distribué dépendent des conditions de chaque fournisseur.
+The local app accepts a key stored in the Keychain or a connection already configured in the harness. The terms for a distributed product depend on each provider's conditions.
 
-### Q18. Terminal d'un agent
+### Q18. An agent's terminal
 
-En mode SDK il n'y a pas de TTY. Proposition : un flux d'événements structuré (appels d'outils, sorties, usage), plus lisible qu'un terminal ; un vrai pty seulement en option.
+In SDK mode there is no TTY. Proposal: a structured event stream (tool calls, outputs, usage), more readable than a terminal; a real pty only as an option.
 
-### Q19. Isolation par worktree
+### Q19. Worktree isolation
 
-Centrale ou secondaire ? Dépend de Q21.
+Central or secondary? Depends on Q21.
 
-## Produit
+## Product
 
-### Q20. Outil perso ou produit distribué ?
+### Q20. Personal tool or distributed product?
 
-Change la question des clés, de la sécurité du sandbox, de l'effort sur l'UX et de la licence.
+Changes the question of keys, sandbox security, effort on UX and licensing.
 
-### Q21. Surtout du code, ou aussi des tâches génériques ?
+### Q21. Mostly code, or generic tasks too?
 
-Code (worktrees, migrations) ou aussi recherche, documents ? Détermine si l'isolation git est centrale.
+Code (worktrees, migrations) or also research, documents? Determines whether git isolation is central.
 
-### Q23. Langue des repos
+### Q23. Language of the repos
 
-Français aujourd'hui. Anglais si le projet est ouvert publiquement ?
+French so far. English if the project is opened publicly?
 
-### Q24. Préparer la comparaison et les juges
+### Q24. Preparing for comparison and judges
 
-Reportés (R2), mais c'est sans doute ce qui distinguera le projet de `/workflows` dans Claude Code. Le format du journal et des événements devrait permettre de comparer deux runs sans refonte.
+Deferred (R2), but it is probably what will distinguish the project from `/workflows` in Claude Code. The format of the journal and the events should allow comparing two runs without a redesign.

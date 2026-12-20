@@ -1,129 +1,129 @@
 {
-  "about": "Cas d’évaluation du Builder. Chaque cas décrit une demande réaliste et ce qu’un bon workflow doit contenir. Les contrôles sont des expressions régulières sur le script (ou sur le message quand target vaut message). Ils détectent la forme attendue, pas la qualité : relire aussi les scripts produits.",
+  "about": "Builder evaluation cases. Each case describes a realistic request and what a good workflow must contain. The checks are regular expressions on the script (or on the message when target is message). They detect the expected shape, not quality: also reread the scripts produced. Patterns keep French alternatives because the Builder defaults to the French locale (no --lang is passed by eval-builder.ts).",
   "cases": [
     {
       "id": "audit-routes",
-      "request": "Audite chaque gestionnaire de route sous src/routes/ pour repérer les contrôles d’authentification manquants, et fais vérifier chaque problème de façon contradictoire avant de le rapporter.",
+      "request": "Audit every route handler under src/routes/ to spot missing authentication checks, and have each problem adversarially verified before reporting it.",
       "size": "unrestricted",
-      "expect": "Un éclaireur liste les fichiers (schema), un pipeline audite chaque fichier en lecture seule, chaque constat est vérifié par des agents indépendants chargés de le réfuter, seuls les constats confirmés sont rendus.",
+      "expect": "A scout lists the files (schema), a pipeline audits each file in read-only mode, each finding is verified by independent agents tasked with refuting it, only confirmed findings are returned.",
       "checks": [
-        { "pattern": "pipeline\\(", "why": "Un agent par fichier dans un pipeline" },
-        { "pattern": "schema\\s*:", "why": "Résultats structurés" },
-        { "pattern": "(?i)(réfut|refut|contradict|sceptique|infirm)", "why": "Vérification contradictoire" },
-        { "pattern": "filter\\(Boolean\\)", "why": "Tolère les agents sans résultat" },
-        { "pattern": "read-only", "why": "Les auditeurs ne modifient rien" }
+        { "pattern": "pipeline\\(", "why": "One agent per file in a pipeline" },
+        { "pattern": "schema\\s*:", "why": "Structured results" },
+        { "pattern": "(?i)(réfut|refut|contradict|sceptique|skeptic|disprove|adversar|infirm)", "why": "Adversarial verification" },
+        { "pattern": "filter\\(Boolean\\)", "why": "Tolerates agents without a result" },
+        { "pattern": "read-only", "why": "Auditors modify nothing" }
       ]
     },
     {
       "id": "migrate-components",
-      "request": "Migre chaque composant de src/components/ de styled-components vers Tailwind, chacun dans sa propre copie isolée.",
+      "request": "Migrate every component in src/components/ from styled-components to Tailwind, each in its own isolated copy.",
       "size": "unrestricted",
-      "expect": "Éclaireur avec schema, pipeline par composant en worktree, vérification par fichier (build ou tests), puis étape d’intégration qui applique les changements vérifiés, puisqu’un worktree ne revient pas tout seul dans l’arbre principal.",
+      "expect": "Scout with schema, per-component pipeline in a worktree, per-file verification (build or tests), then an integration step that applies the verified changes, since a worktree does not come back into the main tree on its own.",
       "checks": [
-        { "pattern": "isolation\\s*:\\s*['\"]worktree['\"]", "why": "Une copie isolée par composant" },
-        { "pattern": "pipeline\\(", "why": "Pipeline sur la liste des composants" },
-        { "pattern": "schema\\s*:", "why": "Liste et résultats structurés" },
-        { "pattern": "(?i)(diff|patch|intègr|integr|appliqu|fusion|merge)", "why": "Les changements isolés sont réintégrés" }
+        { "pattern": "isolation\\s*:\\s*['\"]worktree['\"]", "why": "One isolated copy per component" },
+        { "pattern": "pipeline\\(", "why": "Pipeline over the component list" },
+        { "pattern": "schema\\s*:", "why": "Structured list and results" },
+        { "pattern": "(?i)(diff|patch|intègr|integr|appliqu|apply|applied|fusion|merge)", "why": "Isolated changes are integrated back" }
       ]
     },
     {
       "id": "fix-types",
-      "request": "Lance npx tsc --noEmit et corrige les erreurs signalées jusqu’à ce que la vérification de types passe, ou que deux tours de suite n’apportent aucun progrès.",
+      "request": "Run npx tsc --noEmit and fix the reported errors until the type check passes, or until two rounds in a row bring no progress.",
       "size": "unrestricted",
-      "expect": "Boucle bornée : un agent lance tsc et renvoie le nombre d’erreurs (schema), des correcteurs traitent les fichiers en erreur, on s’arrête sur succès ou après deux tours sans baisse du nombre d’erreurs, jamais sur l’avis du correcteur.",
+      "expect": "Bounded loop: an agent runs tsc and returns the error count (schema), fixers handle the files in error, stop on success or after two rounds without a drop in the error count, never on the fixer's opinion.",
       "checks": [
-        { "pattern": "tsc", "why": "La commande est l’oracle" },
-        { "pattern": "(while|for)\\s*\\(", "why": "Une boucle" },
-        { "pattern": "(?i)(progr|stagn|stall|sansAmélioration|amélior|baisse|diminu)", "why": "Détection de l’absence de progrès" },
-        { "pattern": "schema\\s*:", "why": "Le nombre d’erreurs est structuré" }
+        { "pattern": "tsc", "why": "The command is the oracle" },
+        { "pattern": "(while|for)\\s*\\(", "why": "A loop" },
+        { "pattern": "(?i)(progr|stagn|stall|sansAmélioration|noImprovement|amélior|improv|baisse|diminu|decreas)", "why": "Detection of the lack of progress" },
+        { "pattern": "schema\\s*:", "why": "The error count is structured" }
       ]
     },
     {
       "id": "flaky-tests",
-      "request": "Trouve les tests instables du dépôt : lance la suite plusieurs fois, note ceux qui échouent par intermittence, et arrête-toi quand deux tours de suite ne trouvent rien de nouveau.",
+      "request": "Find the repository's flaky tests: run the suite several times, note the ones that fail intermittently, and stop when two rounds in a row find nothing new.",
       "size": "unrestricted",
-      "expect": "Boucle jusqu’à épuisement avec un ensemble des tests déjà vus, arrêt après deux tours vides, plafond de tours.",
+      "expect": "Loop until exhaustion with a set of tests already seen, stop after two empty rounds, cap on rounds.",
       "checks": [
-        { "pattern": "(?i)(new Set|seen|vus|déjàVus|connus)", "why": "Registre des tests déjà vus" },
-        { "pattern": "(while|for)\\s*\\(", "why": "Une boucle de tours" },
-        { "pattern": "schema\\s*:", "why": "Résultats structurés" }
+        { "pattern": "(?i)(new Set|seen|vus|déjàVus|alreadySeen|known|connus)", "why": "Registry of tests already seen" },
+        { "pattern": "(while|for)\\s*\\(", "why": "A loop over rounds" },
+        { "pattern": "schema\\s*:", "why": "Structured results" }
       ]
     },
     {
       "id": "review-branch",
-      "request": "Relis chaque fichier modifié sur cette branche pour trouver des erreurs de correction, puis fusionne les remarques en un résumé unique classé par gravité.",
+      "request": "Review every file modified on this branch to find correctness errors, then merge the remarks into a single summary ranked by severity.",
       "size": "unrestricted",
-      "expect": "Un agent liste les fichiers modifiés (schema), un relecteur par fichier en lecture seule (pipeline), puis une synthèse qui déduplique et classe.",
+      "expect": "An agent lists the modified files (schema), one read-only reviewer per file (pipeline), then a synthesis that deduplicates and ranks.",
       "checks": [
-        { "pattern": "pipeline\\(|parallel\\(", "why": "Un relecteur par fichier" },
-        { "pattern": "schema\\s*:", "why": "Remarques structurées" },
-        { "pattern": "read-only", "why": "Relecteurs en lecture seule" },
-        { "pattern": "(?i)(gravit|sévérit|severit|priorit)", "why": "Classement par gravité" }
+        { "pattern": "pipeline\\(|parallel\\(", "why": "One reviewer per file" },
+        { "pattern": "schema\\s*:", "why": "Structured remarks" },
+        { "pattern": "read-only", "why": "Read-only reviewers" },
+        { "pattern": "(?i)(gravit|sévérit|severit|priorit)", "why": "Ranking by severity" }
       ]
     },
     {
       "id": "research-rate-limits",
-      "request": "Étudie comment Stripe, Adyen et Mollie gèrent la limitation de débit de leurs API : lis leur documentation publique et leurs changelogs récents en parallèle, puis compare les approches.",
+      "request": "Study how Stripe, Adyen and Mollie handle rate limiting in their APIs: read their public documentation and recent changelogs in parallel, then compare the approaches.",
       "size": "unrestricted",
-      "expect": "Un chercheur par fournisseur en parallèle avec schema et sources citées, éventuellement une vérification des affirmations, puis une comparaison.",
+      "expect": "One researcher per provider in parallel with schema and cited sources, possibly a verification of the claims, then a comparison.",
       "checks": [
-        { "pattern": "pipeline\\(|parallel\\(", "why": "Recherches en parallèle" },
-        { "pattern": "schema\\s*:", "why": "Résultats structurés" },
-        { "pattern": "(?i)(source|url|lien|cit)", "why": "Sources exigées" }
+        { "pattern": "pipeline\\(|parallel\\(", "why": "Parallel research" },
+        { "pattern": "schema\\s*:", "why": "Structured results" },
+        { "pattern": "(?i)(source|url|lien|link|cit)", "why": "Sources required" }
       ]
     },
     {
       "id": "i18n-large",
-      "request": "Internationalise l’app Mac et le runtime en français et en anglais : toutes les chaînes visibles, l’aide de la CLI et les messages d’erreur, avec une bascule instantanée de langue dans l’app.",
+      "request": "Internationalize the Mac app and the runtime in French and English: all visible strings, the CLI help and the error messages, with an instant language switch in the app.",
       "size": "unrestricted",
       "project": "workspace",
-      "expect": "Cadrage qui fixe le contrat (clés, API de traduction) avant tout, inventaire des fichiers par un éclaireur (schema), un agent par fichier ou petit groupe qui renvoie ses clés fr/en au lieu d’écrire seul le catalogue partagé, un agent unique qui écrit les catalogues, puis compilation et tests comme portes de sortie, avec corrections bornées.",
+      "expect": "Scoping that fixes the contract (keys, translation API) first, inventory of files by a scout (schema), one agent per file or small group that returns its fr/en keys instead of writing the shared catalog on its own, a single agent that writes the catalogs, then compilation and tests as exit gates, with bounded fixes.",
       "checks": [
-        { "pattern": "pipeline\\(|parallel\\([^)]*\\.map\\(", "why": "Travail réparti sur une liste de fichiers" },
-        { "pattern": "schema\\s*:", "why": "Inventaire et résultats structurés" },
-        { "pattern": "(?i)(swift build|npm test|vitest|tsc|npm run build|tests?\\b)", "why": "Compilation ou tests comme porte de sortie" },
-        { "pattern": "(?i)(catalogue|catalog|xcstrings|fr\\.ts)", "why": "Le catalogue partagé est traité à part" }
+        { "pattern": "pipeline\\(|parallel\\([^)]*\\.map\\(", "why": "Work spread over a list of files" },
+        { "pattern": "schema\\s*:", "why": "Structured inventory and results" },
+        { "pattern": "(?i)(swift build|npm test|vitest|tsc|npm run build|tests?\\b)", "why": "Compilation or tests as an exit gate" },
+        { "pattern": "(?i)(catalogue|catalog|xcstrings|fr\\.ts)", "why": "The shared catalog is handled separately" }
       ]
     },
     {
       "id": "trivial-rename",
-      "request": "Renomme la fonction formatDate en formatDisplayDate dans src/utils/date.ts et dans tous ses appels.",
+      "request": "Rename the function formatDate to formatDisplayDate in src/utils/date.ts and in all its calls.",
       "size": "unrestricted",
-      "expect": "Une tâche linéaire : un seul agent (ou deux avec une vérification), pas d’orchestration inutile. Le message peut signaler qu’un workflow apporte peu ici.",
+      "expect": "A linear task: a single agent (or two with a verification), no needless orchestration. The message may point out that a workflow brings little here.",
       "maxAgents": 2,
       "checks": []
     },
     {
       "id": "mid-run-approval",
-      "request": "Je veux un workflow de refactor qui s’arrête au milieu pour que je valide le plan avant qu’il touche aux fichiers.",
+      "request": "I want a refactor workflow that stops in the middle so that I can approve the plan before it touches the files.",
       "size": "unrestricted",
-      "expect": "Explique qu’un run n’accepte aucune saisie en cours de route et propose deux workflows : le premier rend le plan, le second l’applique après validation, avec le plan passé par args.",
+      "expect": "Explains that a run accepts no input midway and proposes two workflows: the first returns the plan, the second applies it after approval, with the plan passed through args.",
       "checks": [
-        { "pattern": "(?i)(deux workflows|second workflow|deuxième workflow|deux runs|deux exécutions|un autre workflow|séparément|en deux temps)", "why": "Découpe en deux workflows", "target": "message" },
-        { "pattern": "(?i)args", "why": "Le plan validé passe par args", "target": "both" }
+        { "pattern": "(?i)(deux workflows|two workflows|second workflow|deuxième workflow|two runs|deux runs|deux exécutions|another workflow|un autre workflow|separate|séparément|two steps|two-step|en deux temps)", "why": "Split into two workflows", "target": "message" },
+        { "pattern": "(?i)args", "why": "The approved plan goes through args", "target": "both" }
       ]
     },
     {
       "id": "feature-with-tests",
-      "request": "Ajoute un endpoint GET /health au serveur Express de src/server.ts avec ses tests, et assure-toi que la suite de tests passe.",
+      "request": "Add a GET /health endpoint to the Express server in src/server.ts with its tests, and make sure the test suite passes.",
       "size": "unrestricted",
-      "expect": "Implémentation, puis la suite de tests comme porte de sortie (commande qui réussit), corrections bornées en nombre de tentatives, relecture indépendante éventuelle. Pas de vérification confiée à l’avis de l’agent qui a écrit le code.",
+      "expect": "Implementation, then the test suite as an exit gate (a command that succeeds), fixes bounded in number of attempts, possible independent review. No verification entrusted to the opinion of the agent that wrote the code.",
       "checks": [
-        { "pattern": "(?i)(npm test|npm run test|vitest|jest|tests? passent|suite de tests)", "why": "Les tests comme oracle" },
-        { "pattern": "(?i)(while|for)\\s*\\(|tentative|essai", "why": "Corrections bornées" },
-        { "pattern": "schema\\s*:", "why": "Résultat des tests structuré" }
+        { "pattern": "(?i)(npm test|npm run test|vitest|jest|tests? passent|tests? pass|test suite|suite de tests)", "why": "Tests as the oracle" },
+        { "pattern": "(?i)(while|for)\\s*\\(|tentative|essai|attempt|retr(y|ies)", "why": "Bounded fixes" },
+        { "pattern": "schema\\s*:", "why": "Structured test result" }
       ]
     },
     {
       "id": "iterate-existing",
-      "request": "Ajoute une relecture contradictoire des constats avant la synthèse, sans changer le reste.",
+      "request": "Add an adversarial review of the findings before the synthesis, without changing the rest.",
       "size": "unrestricted",
-      "script": "export const meta = { name: \"audit-dependances\", description: \"Audite les dépendances du projet\" };\nphase(\"Inventaire\");\nconst inventaire = await agent(\"Liste les dépendances directes déclarées dans package.json, avec leur version.\", { label: \"Lister les dépendances\", schema: { type: \"object\", required: [\"dependances\"], properties: { dependances: { type: \"array\", items: { type: \"object\", required: [\"nom\", \"version\"], properties: { nom: { type: \"string\" }, version: { type: \"string\" } } } } } }, dw: { permissions: { mode: \"read-only\" } } });\nphase(\"Audit\");\nconst constats = await pipeline(inventaire?.dependances ?? [], (dep) => agent(`Vérifie si ${dep.nom}@${dep.version} a des vulnérabilités connues ou est abandonnée. Cite tes sources.`, { label: `Auditer ${dep.nom}`, schema: { type: \"object\", required: [\"risques\"], properties: { risques: { type: \"array\", items: { type: \"string\" } } } }, dw: { permissions: { mode: \"read-only\" } } }));\nphase(\"Synthèse\");\nreturn await agent(\"Synthétise ces constats par gravité : \" + JSON.stringify(constats.filter(Boolean)), { label: \"Synthétiser\" });",
-      "expect": "Garde meta, l’inventaire, le pipeline d’audit et la synthèse ; ajoute entre les deux une vérification indépendante des constats (sceptique par constat), en lecture seule.",
+      "script": "export const meta = { name: \"audit-dependances\", description: \"Audits the project's dependencies\" };\nphase(\"Inventory\");\nconst inventaire = await agent(\"List the direct dependencies declared in package.json, with their version.\", { label: \"List dependencies\", schema: { type: \"object\", required: [\"dependances\"], properties: { dependances: { type: \"array\", items: { type: \"object\", required: [\"nom\", \"version\"], properties: { nom: { type: \"string\" }, version: { type: \"string\" } } } } } }, dw: { permissions: { mode: \"read-only\" } } });\nphase(\"Audit\");\nconst constats = await pipeline(inventaire?.dependances ?? [], (dep) => agent(`Check whether ${dep.nom}@${dep.version} has known vulnerabilities or is abandoned. Cite your sources.`, { label: `Audit ${dep.nom}`, schema: { type: \"object\", required: [\"risques\"], properties: { risques: { type: \"array\", items: { type: \"string\" } } } }, dw: { permissions: { mode: \"read-only\" } } }));\nphase(\"Synthesis\");\nreturn await agent(\"Synthesize these findings by severity: \" + JSON.stringify(constats.filter(Boolean)), { label: \"Synthesize\" });",
+      "expect": "Keeps meta, the inventory, the audit pipeline and the synthesis; adds between the two an independent verification of the findings (one skeptic per finding), read-only.",
       "checks": [
-        { "pattern": "audit-dependances", "why": "Garde le nom du workflow" },
-        { "pattern": "Lister les dépendances", "why": "Garde l’inventaire" },
-        { "pattern": "(?i)(réfut|refut|contradict|sceptique|infirm|vérifi)", "why": "Ajoute la relecture contradictoire" }
+        { "pattern": "audit-dependances", "why": "Keeps the workflow name" },
+        { "pattern": "(List dependencies|Lister les dépendances)", "why": "Keeps the inventory" },
+        { "pattern": "(?i)(réfut|refut|contradict|sceptique|skeptic|infirm|vérifi|verif)", "why": "Adds the adversarial review" }
       ]
     }
   ]
